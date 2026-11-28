@@ -136,37 +136,66 @@ def _project_cam_point(cv2, p_cam, cam_mtx, dist):
     return (int(round(u)), int(round(v)))
 
 
-def _draw_axes_frame(cv2, frame, T_cam, cam_mtx, dist, length, tag_prefix, thickness):
+def _axis_len_m(cam_mtx, T_cam, target_px):
+    """Lunghezza in metri che, alla profondita' dell'origine di T_cam, proietta ~target_px
+    sullo schermo. Cosi' gli assi restano ben visibili a qualsiasi distanza dal tag."""
+    fx = float(cam_mtx[0, 0])
+    z = max(float(T_cam[2, 3]), 1e-3)
+    return max(target_px * z / fx, 1e-3)
+
+
+def _draw_axes_frame(cv2, frame, T_cam, cam_mtx, dist, target_px, tag_prefix, thickness):
     """Disegna una terna 3D (3 frecce X/Y/Z) di un frame dato T_cam (frame->camera, 4x4).
+    La lunghezza delle frecce e' fissa sullo schermo (~target_px) per restare ben visibile.
     'tag_prefix' precede l'etichetta dell'asse (es. 'Tag', 'IMU'). Ritorna il pixel origine."""
     origin = T_cam[:3, 3]
     o_px = _project_cam_point(cv2, origin, cam_mtx, dist)
     if o_px is None:
         return None
+    length = _axis_len_m(cam_mtx, T_cam, target_px)
     for k in range(3):
         end = origin + T_cam[:3, k] * length
         e_px = _project_cam_point(cv2, end, cam_mtx, dist)
         if e_px is None:
             continue
         color = _AXIS_BGR[k]
-        cv2.arrowedLine(frame, o_px, e_px, (0, 0, 0), thickness + 2, cv2.LINE_AA, tipLength=0.2)
-        cv2.arrowedLine(frame, o_px, e_px, color, thickness, cv2.LINE_AA, tipLength=0.2)
+        cv2.arrowedLine(frame, o_px, e_px, (0, 0, 0), thickness + 3, cv2.LINE_AA, tipLength=0.25)
+        cv2.arrowedLine(frame, o_px, e_px, color, thickness, cv2.LINE_AA, tipLength=0.25)
         lbl = f"{tag_prefix}{_AXIS_NAME[k]}"
-        cv2.putText(frame, lbl, (e_px[0] + 3, e_px[1] - 3),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 3, cv2.LINE_AA)
-        cv2.putText(frame, lbl, (e_px[0] + 3, e_px[1] - 3),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.45, color, 1, cv2.LINE_AA)
-    cv2.circle(frame, o_px, 4, (255, 255, 255), -1, cv2.LINE_AA)
+        cv2.putText(frame, lbl, (e_px[0] + 4, e_px[1] - 4),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 0), 4, cv2.LINE_AA)
+        cv2.putText(frame, lbl, (e_px[0] + 4, e_px[1] - 4),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 1, cv2.LINE_AA)
+    cv2.circle(frame, o_px, 5, (0, 0, 0), -1, cv2.LINE_AA)
+    cv2.circle(frame, o_px, 3, (255, 255, 255), -1, cv2.LINE_AA)
     return o_px
+
+
+def _draw_legend(cv2, frame):
+    """Piccola legenda in alto a sinistra: significato di colori e terne."""
+    rows = [("X  (rosso)", _AXIS_BGR[0]), ("Y  (verde)", _AXIS_BGR[1]),
+            ("Z  (blu)", _AXIS_BGR[2]), ("g  gravita' (giallo)", (0, 255, 255))]
+    y = 20
+    cv2.putText(frame, "Tag=spesso  IMU=sottile", (10, y),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 3, cv2.LINE_AA)
+    cv2.putText(frame, "Tag=spesso  IMU=sottile", (10, y),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 255), 1, cv2.LINE_AA)
+    for txt, col in rows:
+        y += 18
+        cv2.putText(frame, txt, (10, y), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 3, cv2.LINE_AA)
+        cv2.putText(frame, txt, (10, y), cv2.FONT_HERSHEY_SIMPLEX, 0.45, col, 1, cv2.LINE_AA)
 
 
 def draw_axes_overlay(cv2, frame, pose, T5, acc_grav, cam_mtx, dist, tag_size):
     """Overlay diagnostico 3D sullo stream:
-      - terna del TAG rilevato (linee piene, piu' spesse): com'e' davvero visto dalla camera;
+      - terna del TAG rilevato (frecce PIU' SPESSE): com'e' davvero visto dalla camera;
       - terna dell'IMU PREVISTA dalla rototraslazione centro_tag_imu (T5), ovvero DOVE pensiamo
-        sia orientata/posizionata la scheda rispetto al tag (NON una posa IMU misurata);
+        sia orientata/posizionata la scheda rispetto al tag (frecce piu' sottili; NON una posa
+        IMU misurata);
       - freccia della GRAVITA' stimata dall'accelerometro (media mobile), dall'origine IMU.
-    Disegna solo cio' che e' davanti alla camera e con dati validi."""
+    Le frecce hanno dimensione fissa sullo schermo per restare visibili a ogni distanza.
+    La legenda e' sempre mostrata; le terne compaiono quando il tag e' rilevato."""
+    _draw_legend(cv2, frame)
     if pose is None:
         return
     R = np.asarray(pose["R"], dtype=np.float64)
@@ -174,12 +203,11 @@ def draw_axes_overlay(cv2, frame, pose, T5, acc_grav, cam_mtx, dist, tag_size):
     T1 = np.eye(4)            # tag -> camera (dal rilevamento AprilTag)
     T1[:3, :3] = R
     T1[:3, 3] = p
-    L = max(tag_size, 1e-3)
-    # TAG: terna piena
-    _draw_axes_frame(cv2, frame, T1, cam_mtx, dist, L, "Tag ", 3)
-    # IMU previsto: T_cam_imu = T1 @ T5  (T5: imu -> centro_tag)
+    # TAG: terna piena, ~110 px sullo schermo
+    _draw_axes_frame(cv2, frame, T1, cam_mtx, dist, 110.0, "Tag ", 5)
+    # IMU previsto: T_cam_imu = T1 @ T5  (T5: imu -> centro_tag), ~85 px
     T_cam_imu = T1 @ np.asarray(T5, dtype=np.float64)
-    o_imu = _draw_axes_frame(cv2, frame, T_cam_imu, cam_mtx, dist, L * 0.8, "IMU ", 2)
+    o_imu = _draw_axes_frame(cv2, frame, T_cam_imu, cam_mtx, dist, 85.0, "IMU ", 2)
     # GRAVITA': dall'accelerometro a riposo (la misura punta verso l'ALTO, cioe' -g); la gravita'
     # vera e' nel verso opposto. Disegno la freccia nel verso della gravita' (verso il basso).
     if o_imu is not None and acc_grav is not None:
@@ -188,15 +216,16 @@ def draw_axes_overlay(cv2, frame, pose, T5, acc_grav, cam_mtx, dist, tag_size):
         if np.isfinite(n) and n > 1e-3:
             g_dir_imu = -g / n                            # verso gravita' (basso) nel frame IMU
             g_dir_cam = T_cam_imu[:3, :3] @ g_dir_imu     # nel frame camera
-            end = T_cam_imu[:3, 3] + g_dir_cam * (L * 1.1)
+            g_len = _axis_len_m(cam_mtx, T_cam_imu, 95.0)
+            end = T_cam_imu[:3, 3] + g_dir_cam * g_len
             e_px = _project_cam_point(cv2, end, cam_mtx, dist)
             if e_px is not None:
-                cv2.arrowedLine(frame, o_imu, e_px, (0, 0, 0), 5, cv2.LINE_AA, tipLength=0.25)
+                cv2.arrowedLine(frame, o_imu, e_px, (0, 0, 0), 6, cv2.LINE_AA, tipLength=0.25)
                 cv2.arrowedLine(frame, o_imu, e_px, (0, 255, 255), 3, cv2.LINE_AA, tipLength=0.25)
                 cv2.putText(frame, "g", (e_px[0] + 4, e_px[1] + 4),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 3, cv2.LINE_AA)
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 4, cv2.LINE_AA)
                 cv2.putText(frame, "g", (e_px[0] + 4, e_px[1] + 4),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1, cv2.LINE_AA)
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 1, cv2.LINE_AA)
 
 
 def status_lines(snap):

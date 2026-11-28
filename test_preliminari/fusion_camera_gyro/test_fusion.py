@@ -277,10 +277,10 @@ def test_axes_overlay():
     # tag frontale a 0.5 m davanti alla camera, orientamento identita'
     pose = dict(R=np.eye(3), position=[0.0, 0.0, 0.5])
 
-    # (1) pose None -> nessun disegno
+    # (1) pose None -> nessuna terna (nessuna freccia); la legenda (solo testi) e' sempre mostrata
     cv = _Cv2Stub()
     FG.draw_axes_overlay(cv, frame, None, np.eye(4), None, mtx, dist, 0.065)
-    _assert(not cv.arrows and not cv.texts, "overlay disegna con pose None")
+    _assert(not cv.arrows, "overlay disegna frecce con pose None")
 
     # (2) T5 identita' -> origine IMU coincide con origine tag (stesso pixel)
     cv = _Cv2Stub()
