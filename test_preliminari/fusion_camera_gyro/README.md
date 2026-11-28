@@ -75,6 +75,47 @@ senza deriva.
 - In modalita' `--demo` il mouse e' **disattivato** apposta (non ruba il cursore nei test);
   usa `--no-mouse` per disattivarlo anche sull'hardware reale.
 
+### Debug orientamento tag vs IMU (overlay + HUD + terminale, attivo di default)
+
+Serve a **chiarire gli assi**: confronta l'orientamento del tag visto dalla camera con
+quello dell'IMU misurato dal **solo giroscopio** (nessuna correzione camera).
+
+Come funziona: al primo aggancio del tag (e di nuovo quando il bias gyro e' stimato, a ogni
+INVIO o premendo **`r`** nella finestra) l'IMU "gyro-only" viene allineata a `R_tag @ R5`
+(R5 = rotazione di `centro_tag_imu` in `transforms.json`). Da li' segue solo il gyro.
+**Se R5 e' giusta, ruotando il tag le due terne restano sovrapposte**; se e' sbagliata si
+separano subito.
+
+Overlay sull'immagine:
+
+| Elemento | Colore | Significato |
+|---|---|---|
+| `Tag X/Y/Z` (spesso) | rosso / verde / blu | assi del tag dalla posa AprilTag (X destra, Y giu', Z dentro il tag) |
+| `prev X/Y/Z` (sottile) | rosso / verde / blu | IMU **prevista** da T5 (dove pensiamo sia la scheda) |
+| `IMU X/Y/Z` | arancione / ciano / magenta | IMU **misurata dal solo gyro** (stessa origine della prevista) |
+| `g` | giallo | gravita' dall'accelerometro (media mobile), verso il basso |
+
+HUD in basso a destra: vista 3D del frame camera (`cX/cY/cZ` grigi) con terna tag (`TX..`),
+IMU gyro (`IX..`) e gravita' (nell'HUD ruotata con l'orientamento gyro), piu' RPY del tag,
+RPY dell'IMU, delta (verde < 10°, arancio < 30°, rosso oltre) e `g` normalizzata nel frame IMU.
+
+A terminale (ogni `--debug-every N` frame con tag, default 3; `--no-debug-orient` per spegnere):
+
+```
+[orient] TAG RPY=[...]  IMU(gyro) RPY=[...]  dRPY(IMU-tag)=[...]  |d|=..deg
+[orient] angolo freccia IMU(gyro) vs IMU prevista: X=.. Y=.. Z=.. deg   (≈0 allineati, ~180 invertito)
+[orient] g norm: IMU=[...] tag=[...] cam=[...]   tilt acc R=.. P=..
+[orient] rotaz. deg/s: tag(cam)=[...] dom=+X | IMU->tag=[...] dom=+X (IMU grezzo dom=+X muso) -> OK stesso asse e segno
+```
+
+L'ultima riga e' la piu' utile per tarare R5: **ruota il tag deciso (> 40°/s) attorno a un
+solo asse** e confronta l'asse di rotazione visto dalla camera (frame tag) con quello del gyro
+portato nel frame tag da R5. `ASSI DIVERSI` / `SEGNO INVERTITO` = correggi
+`matrice_rotazione_3x3` (righe = assi tag, colonne = assi IMU); `IMU grezzo` dice su quale
+asse fisico della scheda (muso/ala-sx/dorso) sta ruotando. Gli RPY sono ZYX in gradi, nel
+frame camera; l'IMU RPY e' l'orientamento del tag implicato dal gyro, quindi direttamente
+confrontabile con quello del tag. Il gyro deriva lentamente: premi `r` per riallineare.
+
 ### Diagnosi assi (`--debug-axes`)
 
 Se muovendo il tag a **destra/sinistra** il cursore si **alza/abbassa** (invece di restare

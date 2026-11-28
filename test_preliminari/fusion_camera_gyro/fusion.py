@@ -47,6 +47,12 @@ class GyroCameraFusion:
         self.btn = 0             # ultimo stato pulsanti (byte bit-packed) dal frame BLE
         self.acc = None          # ultimo accelerometro grezzo (m/s^2, frame IMU) - debug assi
         self.acc_grav = None     # stima gravita' (media mobile) per isolare l'accel dinamica
+        # DEBUG assi: orientamento dell'IMU integrato SOLO dal gyro (nessuna correzione camera),
+        # espresso come frame IMU -> camera. Viene "seminato" dalla posa del tag (seed_gyro_only)
+        # e poi segue solo il giroscopio: se l'allineamento T5 e' giusto resta sovrapposto alla
+        # terna IMU prevista dal tag (a parte una lenta deriva).
+        self.q_gyro_only = None
+        self.omega_imu = None    # velocita' angolare (rad/s, frame IMU, bias tolto), media mobile
 
         self.q = None             # orientamento fuso corrente (corpo->mondo/camera)
         self.t_gyro = None        # timestamp ultimo campione gyro integrato
@@ -110,6 +116,8 @@ class GyroCameraFusion:
                     self._bias_acc.clear()
 
             omega = omega - self.bias
+            w_imu = self.R_gyro_to_tag.T @ omega      # di nuovo nel frame IMU (debug assi)
+            self.omega_imu = w_imu if self.omega_imu is None else 0.7 * self.omega_imu + 0.3 * w_imu
 
             if self.t_gyro is None:
                 self.t_gyro = now
@@ -120,6 +128,8 @@ class GyroCameraFusion:
                 return
             if dt > self.STALE:          # vuoto temporale: non integrare attraverso il buco
                 return
+            if self.q_gyro_only is not None:   # debug: integrazione pura gyro, frame IMU
+                self.q_gyro_only = Q.unit(Q.multiply(self.q_gyro_only, Q.quat_from_rotvec(w_imu * dt)))
             if self.q is None:           # nessuna posa camera ancora: niente da propagare
                 return
             dq = Q.quat_from_rotvec(omega * dt)
@@ -146,6 +156,12 @@ class GyroCameraFusion:
         """Aggiorna a runtime la matrice T4 (allineamento assi gyro->tag) da transforms.json."""
         with self.lock:
             self.R_gyro_to_tag = np.asarray(R, dtype=float)
+
+    def seed_gyro_only(self, R_cam_imu):
+        """DEBUG assi: (ri)allinea l'orientamento gyro-only alla matrice IMU->camera data
+        (tipicamente R_tag @ R5, cioe' dove il tag dice che si trova l'IMU)."""
+        with self.lock:
+            self.q_gyro_only = Q.quat_from_matrix(np.asarray(R_cam_imu, dtype=float))
 
     # ---------------------------------------------------------------- zero
     def set_zero(self):
@@ -211,6 +227,8 @@ class GyroCameraFusion:
                 acc=acc,
                 acc_grav=acc_grav,
                 acc_dyn=acc_dyn,
+                quaternion_gyro_only=None if self.q_gyro_only is None else self.q_gyro_only.tolist(),
+                gyro_imu=None if self.omega_imu is None else self.omega_imu.tolist(),
                 cam_age=cam_age,
                 gyro_hz=self._rate(self._gyro_stamps, now),
                 cam_hz=self._rate(self._cam_stamps, now),

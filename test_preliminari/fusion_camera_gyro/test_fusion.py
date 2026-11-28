@@ -267,6 +267,12 @@ class _Cv2Stub:
     def circle(self, *a, **k):
         pass
 
+    def rectangle(self, *a, **k):
+        pass
+
+    def line(self, *a, **k):
+        pass
+
 
 def test_axes_overlay():
     import fusion_camera_gyro as FG

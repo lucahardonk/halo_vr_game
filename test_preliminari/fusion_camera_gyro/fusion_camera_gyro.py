@@ -27,7 +27,7 @@ from fusion import GyroCameraFusion
 import mouse_pointer as MP
 import transforms as TF
 
-PREVIEW_WINDOW = "fusion_camera_gyro (INVIO = zero+centra, SPAZIO = pausa, q = esci)"
+PREVIEW_WINDOW = "fusion_camera_gyro (INVIO = zero+centra, SPAZIO = pausa, r = riallinea IMU, q = esci)"
 TAG_LOST_HOLD_S = 0.3
 
 
@@ -121,6 +121,9 @@ def draw_preview(cv2, frame, corners, ids, lines):
 # --------------------------------------------- overlay assi 3D (tag + IMU previsto)
 # Colori per asse (BGR), convenzione classica: X rosso, Y verde, Z blu.
 _AXIS_BGR = ((0, 0, 255), (0, 255, 0), (255, 0, 0))
+# IMU MISURATA dal solo gyro: X arancione, Y ciano, Z magenta (BGR).
+_IMU_BGR = ((0, 165, 255), (255, 255, 0), (255, 0, 255))
+_GRAV_BGR = (0, 255, 255)        # gravita': giallo
 _AXIS_NAME = ("X", "Y", "Z")
 
 
@@ -144,7 +147,8 @@ def _axis_len_m(cam_mtx, T_cam, target_px):
     return max(target_px * z / fx, 1e-3)
 
 
-def _draw_axes_frame(cv2, frame, T_cam, cam_mtx, dist, target_px, tag_prefix, thickness):
+def _draw_axes_frame(cv2, frame, T_cam, cam_mtx, dist, target_px, tag_prefix, thickness,
+                     colors=_AXIS_BGR):
     """Disegna una terna 3D (3 frecce X/Y/Z) di un frame dato T_cam (frame->camera, 4x4).
     La lunghezza delle frecce e' fissa sullo schermo (~target_px) per restare ben visibile.
     'tag_prefix' precede l'etichetta dell'asse (es. 'Tag', 'IMU'). Ritorna il pixel origine."""
@@ -158,7 +162,7 @@ def _draw_axes_frame(cv2, frame, T_cam, cam_mtx, dist, target_px, tag_prefix, th
         e_px = _project_cam_point(cv2, end, cam_mtx, dist)
         if e_px is None:
             continue
-        color = _AXIS_BGR[k]
+        color = colors[k]
         cv2.arrowedLine(frame, o_px, e_px, (0, 0, 0), thickness + 3, cv2.LINE_AA, tipLength=0.25)
         cv2.arrowedLine(frame, o_px, e_px, color, thickness, cv2.LINE_AA, tipLength=0.25)
         lbl = f"{tag_prefix}{_AXIS_NAME[k]}"
@@ -171,43 +175,229 @@ def _draw_axes_frame(cv2, frame, T_cam, cam_mtx, dist, target_px, tag_prefix, th
     return o_px
 
 
+def _txt(cv2, frame, text, org, color, scale=0.45, thick=1):
+    """Testo con bordo nero (leggibile su qualsiasi sfondo)."""
+    cv2.putText(frame, text, org, cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), thick + 3, cv2.LINE_AA)
+    cv2.putText(frame, text, org, cv2.FONT_HERSHEY_SIMPLEX, scale, color, thick, cv2.LINE_AA)
+
+
 def _draw_legend(cv2, frame):
-    """Piccola legenda in alto a sinistra: significato di colori e terne."""
-    rows = [("X  (rosso)", _AXIS_BGR[0]), ("Y  (verde)", _AXIS_BGR[1]),
-            ("Z  (blu)", _AXIS_BGR[2]), ("g  gravita' (giallo)", (0, 255, 255))]
-    y = 20
-    cv2.putText(frame, "Tag=spesso  IMU=sottile", (10, y),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 3, cv2.LINE_AA)
-    cv2.putText(frame, "Tag=spesso  IMU=sottile", (10, y),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 255), 1, cv2.LINE_AA)
+    """Legenda in basso a sinistra (in alto a sinistra ci sono le righe di stato)."""
+    rows = [("Tag X/Y/Z  rosso/verde/blu (spesso)", _AXIS_BGR[0]),
+            ("prev X/Y/Z IMU prevista da T5 (sottile RGB)", (255, 255, 255)),
+            ("IMU X  arancione (solo gyro)", _IMU_BGR[0]),
+            ("IMU Y  ciano     (solo gyro)", _IMU_BGR[1]),
+            ("IMU Z  magenta   (solo gyro)", _IMU_BGR[2]),
+            ("g  gravita' da accelerometro (giallo)", _GRAV_BGR),
+            ("tasto r = riallinea IMU gyro al tag", (200, 200, 200))]
+    y = frame.shape[0] - 10 - 16 * (len(rows) - 1)
     for txt, col in rows:
-        y += 18
-        cv2.putText(frame, txt, (10, y), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 3, cv2.LINE_AA)
-        cv2.putText(frame, txt, (10, y), cv2.FONT_HERSHEY_SIMPLEX, 0.45, col, 1, cv2.LINE_AA)
+        _txt(cv2, frame, txt, (10, y), col, 0.42)
+        y += 16
 
 
-def draw_axes_overlay(cv2, frame, pose, T5, acc_grav, cam_mtx, dist, tag_size):
-    """Overlay diagnostico 3D sullo stream:
-      - terna del TAG rilevato (frecce PIU' SPESSE): com'e' davvero visto dalla camera;
-      - terna dell'IMU PREVISTA dalla rototraslazione centro_tag_imu (T5), ovvero DOVE pensiamo
-        sia orientata/posizionata la scheda rispetto al tag (frecce piu' sottili; NON una posa
-        IMU misurata);
-      - freccia della GRAVITA' stimata dall'accelerometro (media mobile), dall'origine IMU.
-    Le frecce hanno dimensione fissa sullo schermo per restare visibili a ogni distanza.
-    La legenda e' sempre mostrata; le terne compaiono quando il tag e' rilevato."""
-    _draw_legend(cv2, frame)
-    if pose is None:
+# ------------------------------------------------ debug orientamento tag vs IMU
+def _rpy(R):
+    """Matrice 3x3 -> [roll, pitch, yaw] in gradi (stessa convenzione ZYX di quaternion.euler_deg)."""
+    return Q.euler_deg(Q.quat_from_matrix(R))
+
+
+def _wrap180(a):
+    return (a + 180.0) % 360.0 - 180.0
+
+
+def _rot_angle_deg(R):
+    """Angolo (gradi) della rotazione R: distanza geodetica fra due orientamenti."""
+    c = (float(np.trace(R)) - 1.0) / 2.0
+    return math.degrees(math.acos(max(-1.0, min(1.0, c))))
+
+
+def _log_so3(R):
+    """Vettore rotazione (asse*angolo, rad) da una matrice di rotazione (piccoli/medi angoli)."""
+    ang = math.acos(max(-1.0, min(1.0, (float(np.trace(R)) - 1.0) / 2.0)))
+    if ang < 1e-9:
+        return np.zeros(3)
+    w = np.array([R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1]])
+    s = math.sin(ang)
+    if abs(s) < 1e-6:                      # ~180 deg: asse poco definito, basta per il debug
+        return w * 0.5
+    return w * (ang / (2.0 * s))
+
+
+def orientation_debug(R_tag, R5, R_imu_gyro, acc_grav, w_tag=None, w_imu=None):
+    """Confronto orientamento TAG (camera) vs IMU (solo gyro). Tutte le matrici sono
+    frame->camera. Ritorna un dict con i valori gia' pronti per terminale e HUD.
+
+      R_tag      : tag -> camera (dalla posa AprilTag)
+      R5         : IMU -> tag (rotazione di centro_tag_imu in transforms.json)
+      R_imu_gyro : IMU -> camera integrata dal SOLO gyro (seminata da R_tag @ R5)
+      acc_grav   : accelerometro medio (frame IMU, punta verso l'ALTO a riposo)
+      w_tag      : velocita' angolare del tag (rad/s, frame tag) dalla camera
+      w_imu      : velocita' angolare del gyro (rad/s, frame IMU, bias tolto)
+    """
+    d = {"rpy_tag": _rpy(R_tag)}
+    R_imu_pred = R_tag @ R5                      # dove il TAG dice che e' l'IMU
+    d["R_imu_pred"] = R_imu_pred
+    if R_imu_gyro is not None:
+        # orientamento del TAG implicato dal gyro (stessa convenzione di rpy_tag -> confrontabile)
+        R_tag_from_gyro = R_imu_gyro @ R5.T
+        d["rpy_imu"] = _rpy(R_tag_from_gyro)
+        d["d_rpy"] = [_wrap180(b - a) for a, b in zip(d["rpy_tag"], d["rpy_imu"])]
+        d["d_ang"] = _rot_angle_deg(R_tag.T @ R_tag_from_gyro)
+        # ogni asse IMU (gyro) contro il corrispondente asse IMU previsto: angolo fra le frecce
+        d["d_axes"] = [math.degrees(math.acos(max(-1.0, min(1.0, float(R_imu_gyro[:, k] @ R_imu_pred[:, k])))))
+                       for k in range(3)]
+    if acc_grav is not None:
+        a = np.asarray(acc_grav, dtype=float)
+        n = float(np.linalg.norm(a))
+        if np.isfinite(n) and n > 1e-3:
+            g_imu = -a / n                          # verso della gravita' (basso), frame IMU
+            d["g_imu"] = g_imu
+            d["g_tag"] = R5 @ g_imu
+            d["g_cam"] = R_imu_pred @ g_imu
+            if R_imu_gyro is not None:
+                d["g_cam_gyro"] = R_imu_gyro @ g_imu
+            # inclinazione assoluta dell'IMU dal solo accelerometro (indipendente da camera/gyro)
+            d["tilt_acc"] = [math.degrees(math.atan2(a[1], a[2])),
+                             math.degrees(math.atan2(-a[0], math.hypot(a[1], a[2])))]
+    if w_tag is not None and w_imu is not None:
+        wt = np.degrees(np.asarray(w_tag, dtype=float))
+        wi = np.degrees(R5 @ np.asarray(w_imu, dtype=float))   # gyro portato nel frame TAG
+        d["w_tag"], d["w_imu_tag"] = wt, wi
+        d["w_imu_raw"] = np.degrees(np.asarray(w_imu, dtype=float))
+    return d
+
+
+def _fmt_rpy(v):
+    return "[  n/d  ]" if v is None else "[" + " ".join(f"{x:+7.1f}" for x in v) + "]"
+
+
+def print_orientation_debug(d):
+    """Stampa a terminale il confronto tag vs IMU (gradi)."""
+    print(f"  [orient] TAG RPY={_fmt_rpy(d.get('rpy_tag'))}  IMU(gyro) RPY={_fmt_rpy(d.get('rpy_imu'))}"
+          f"  dRPY(IMU-tag)={_fmt_rpy(d.get('d_rpy'))}"
+          + (f"  |d|={d['d_ang']:5.1f}deg" if "d_ang" in d else ""), flush=True)
+    if "d_axes" in d:
+        ax = d["d_axes"]
+        print(f"  [orient] angolo freccia IMU(gyro) vs IMU prevista: X={ax[0]:5.1f}  Y={ax[1]:5.1f}"
+              f"  Z={ax[2]:5.1f} deg   (≈0 = assi allineati, ~180 = asse invertito)", flush=True)
+    if "g_imu" in d:
+        t = d["tilt_acc"]
+        print(f"  [orient] g norm: IMU={_fmt3(d['g_imu'])} tag={_fmt3(d['g_tag'])} cam={_fmt3(d['g_cam'])}"
+              f"   tilt acc R={t[0]:+6.1f} P={t[1]:+6.1f}", flush=True)
+    if "w_tag" in d:
+        i_t, l_t, _ = _dom_axis(d["w_tag"], [("+", "-")] * 3, 40.0)
+        i_i, l_i, _ = _dom_axis(d["w_imu_tag"], [("+", "-")] * 3, 40.0)
+        i_r, l_r, _ = _dom_axis(d["w_imu_raw"], _IMU_LAB, 40.0)
+        if i_t is None or i_i is None:
+            verdict = "ruota il tag (>40 deg/s) attorno a un asse"
+        elif i_t == i_i and (d["w_tag"][i_t] >= 0) == (d["w_imu_tag"][i_i] >= 0):
+            verdict = "OK stesso asse e segno"
+        elif i_t == i_i:
+            verdict = "SEGNO INVERTITO"
+        else:
+            verdict = "ASSI DIVERSI (correggi la matrice in transforms.json)"
+        print(f"  [orient] rotaz. deg/s: tag(cam)={_fmt3(d['w_tag'])} dom={l_t.split()[0]:<3}"
+              f" | IMU->tag={_fmt3(d['w_imu_tag'])} dom={l_i.split()[0]:<3}"
+              f" (IMU grezzo dom={l_r}) -> {verdict}", flush=True)
+
+
+def _draw_hud(cv2, frame, R_tag, R_imu_gyro, dbg):
+    """Riquadro HUD in basso a destra: vista 3D del frame CAMERA (x destra, y giu', z avanti)
+    con terna tag (RGB sottile), terna IMU solo-gyro (arancione/ciano/magenta) e gravita'
+    (giallo), piu' i numeri principali. Indipendente dal fatto che il tag sia a fuoco."""
+    H, W = frame.shape[:2]
+    pw, ph = 230, 250
+    x0, y0 = W - pw - 6, H - ph - 6
+    roi = frame[y0:y0 + ph, x0:x0 + pw]
+    roi[:] = (roi * 0.35).astype(roi.dtype)                 # sfondo scuro semitrasparente
+    cv2.rectangle(frame, (x0, y0), (x0 + pw, y0 + ph), (200, 200, 200), 1)
+    _txt(cv2, frame, "HUD frame camera", (x0 + 6, y0 + 14), (255, 255, 255), 0.4)
+
+    # vista leggermente ruotata, cosi' anche l'asse Z della camera ha una lunghezza visibile
+    a, b = math.radians(-20.0), math.radians(25.0)
+    Rx = np.array([[1, 0, 0], [0, math.cos(a), -math.sin(a)], [0, math.sin(a), math.cos(a)]])
+    Ry = np.array([[math.cos(b), 0, math.sin(b)], [0, 1, 0], [-math.sin(b), 0, math.cos(b)]])
+    V = Rx @ Ry
+    c = (x0 + pw // 2, y0 + 92)
+    s = 62.0
+
+    def arrow(vec, color, thick, label):
+        v = V @ np.asarray(vec, dtype=float)
+        e = (int(round(c[0] + s * v[0])), int(round(c[1] + s * v[1])))
+        cv2.arrowedLine(frame, c, e, (0, 0, 0), thick + 2, cv2.LINE_AA, tipLength=0.2)
+        cv2.arrowedLine(frame, c, e, color, thick, cv2.LINE_AA, tipLength=0.2)
+        if label:
+            _txt(cv2, frame, label, (e[0] + 3, e[1] + 4), color, 0.38)
+
+    # assi camera di riferimento (grigio tenue)
+    for k in range(3):
+        v = V @ (np.eye(3)[:, k] * 0.55)
+        e = (int(round(c[0] + s * v[0])), int(round(c[1] + s * v[1])))
+        cv2.line(frame, c, e, (110, 110, 110), 1, cv2.LINE_AA)
+        cv2.putText(frame, "c" + _AXIS_NAME[k], (e[0] + 2, e[1] + 2), cv2.FONT_HERSHEY_SIMPLEX,
+                    0.32, (140, 140, 140), 1, cv2.LINE_AA)
+    if R_tag is not None:
+        for k in range(3):
+            arrow(R_tag[:, k], _AXIS_BGR[k], 2, "T" + _AXIS_NAME[k])
+    if R_imu_gyro is not None:
+        for k in range(3):
+            arrow(R_imu_gyro[:, k] * 0.85, _IMU_BGR[k], 2, "I" + _AXIS_NAME[k])
+    if dbg is not None and "g_cam" in dbg:
+        g = dbg.get("g_cam_gyro", dbg["g_cam"])
+        arrow(np.asarray(g) * 0.95, _GRAV_BGR, 3, "g")
+
+    # numeri
+    y = y0 + ph - 62
+    if dbg is None:
+        _txt(cv2, frame, "tag non visibile", (x0 + 6, y), (200, 200, 200), 0.38)
         return
-    R = np.asarray(pose["R"], dtype=np.float64)
+    _txt(cv2, frame, "Tag RPY " + " ".join(f"{v:+6.1f}" for v in dbg["rpy_tag"]), (x0 + 6, y), (255, 255, 255), 0.38)
+    if "rpy_imu" in dbg:
+        _txt(cv2, frame, "IMU RPY " + " ".join(f"{v:+6.1f}" for v in dbg["rpy_imu"]),
+             (x0 + 6, y + 15), _IMU_BGR[0], 0.38)
+        col = (0, 255, 0) if dbg["d_ang"] < 10 else ((0, 200, 255) if dbg["d_ang"] < 30 else (0, 0, 255))
+        _txt(cv2, frame, "dRPY    " + " ".join(f"{v:+6.1f}" for v in dbg["d_rpy"]) + f" |{dbg['d_ang']:.0f}|",
+             (x0 + 6, y + 30), col, 0.38)
+    if "g_imu" in dbg:
+        _txt(cv2, frame, "g(IMU) " + " ".join(f"{v:+.2f}" for v in dbg["g_imu"]),
+             (x0 + 6, y + 45), _GRAV_BGR, 0.38)
+
+
+def draw_axes_overlay(cv2, frame, pose, T5, acc_grav, cam_mtx, dist, tag_size,
+                      R_imu_gyro=None, dbg=None):
+    """Overlay diagnostico 3D sullo stream:
+      - terna del TAG rilevato (frecce RGB PIU' SPESSE): com'e' davvero visto dalla camera;
+      - terna dell'IMU PREVISTA dalla rototraslazione centro_tag_imu (T5): frecce RGB sottili,
+        etichette 'prev X/Y/Z' (NON una misura: e' dove pensiamo sia la scheda);
+      - terna dell'IMU MISURATA dal solo gyro (arancione/ciano/magenta, 'IMU X/Y/Z'),
+        disegnata nella stessa origine della prevista: se T5 e' giusto le due terne coincidono;
+      - freccia della GRAVITA' (giallo) stimata dall'accelerometro (media mobile);
+      - HUD in basso a destra con la vista 3D del frame camera e i numeri.
+    Le frecce hanno dimensione fissa sullo schermo per restare visibili a ogni distanza."""
+    _draw_legend(cv2, frame)
+    R_tag = None if pose is None else np.asarray(pose["R"], dtype=np.float64)
+    if pose is not None:
+        _draw_image_axes(cv2, frame, pose, R_tag, T5, acc_grav, cam_mtx, dist, R_imu_gyro)
+    _draw_hud(cv2, frame, R_tag, R_imu_gyro, dbg)      # HUD per ultimo: sempre sopra le frecce
+
+
+def _draw_image_axes(cv2, frame, pose, R_tag, T5, acc_grav, cam_mtx, dist, R_imu_gyro):
+    """Terne tag / IMU prevista / IMU gyro e gravita' proiettate sull'immagine."""
     p = np.asarray(pose["position"], dtype=np.float64)
     T1 = np.eye(4)            # tag -> camera (dal rilevamento AprilTag)
-    T1[:3, :3] = R
+    T1[:3, :3] = R_tag
     T1[:3, 3] = p
     # TAG: terna piena, ~110 px sullo schermo
     _draw_axes_frame(cv2, frame, T1, cam_mtx, dist, 110.0, "Tag ", 5)
     # IMU previsto: T_cam_imu = T1 @ T5  (T5: imu -> centro_tag), ~85 px
     T_cam_imu = T1 @ np.asarray(T5, dtype=np.float64)
-    o_imu = _draw_axes_frame(cv2, frame, T_cam_imu, cam_mtx, dist, 85.0, "IMU ", 2)
+    o_imu = _draw_axes_frame(cv2, frame, T_cam_imu, cam_mtx, dist, 85.0, "prev ", 1)
+    # IMU misurato (solo gyro): stessa origine, orientamento dal giroscopio
+    if R_imu_gyro is not None:
+        T_gyro = T_cam_imu.copy()
+        T_gyro[:3, :3] = R_imu_gyro
+        _draw_axes_frame(cv2, frame, T_gyro, cam_mtx, dist, 75.0, "IMU ", 3, colors=_IMU_BGR)
     # GRAVITA': dall'accelerometro a riposo (la misura punta verso l'ALTO, cioe' -g); la gravita'
     # vera e' nel verso opposto. Disegno la freccia nel verso della gravita' (verso il basso).
     if o_imu is not None and acc_grav is not None:
@@ -221,11 +411,8 @@ def draw_axes_overlay(cv2, frame, pose, T5, acc_grav, cam_mtx, dist, tag_size):
             e_px = _project_cam_point(cv2, end, cam_mtx, dist)
             if e_px is not None:
                 cv2.arrowedLine(frame, o_imu, e_px, (0, 0, 0), 6, cv2.LINE_AA, tipLength=0.25)
-                cv2.arrowedLine(frame, o_imu, e_px, (0, 255, 255), 3, cv2.LINE_AA, tipLength=0.25)
-                cv2.putText(frame, "g", (e_px[0] + 4, e_px[1] + 4),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 4, cv2.LINE_AA)
-                cv2.putText(frame, "g", (e_px[0] + 4, e_px[1] + 4),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 1, cv2.LINE_AA)
+                cv2.arrowedLine(frame, o_imu, e_px, _GRAV_BGR, 3, cv2.LINE_AA, tipLength=0.25)
+                _txt(cv2, frame, "g", (e_px[0] + 4, e_px[1] + 4), _GRAV_BGR, 0.6)
 
 
 def status_lines(snap):
@@ -288,11 +475,16 @@ def parse_args():
                         "accelerazione dell'IMU, per capire se gli assi combaciano")
     p.add_argument("--no-overlay", action="store_true",
                    help="non disegnare le terne 3D (tag + IMU previsto) e la gravita' sullo stream")
+    p.add_argument("--no-debug-orient", action="store_true",
+                   help="NON stampare a terminale il confronto orientamento tag vs IMU (RPY, delta, gravita')")
+    p.add_argument("--debug-every", type=int, default=3,
+                   help="stampa il debug orientamento ogni N frame camera con tag (1 = ogni frame; default 3)")
     p.add_argument("--smooth", type=float, default=0.5,
                    help="smoothing cursore 0..1 (0=nessuno, alto=piu' liscio ma piu' lag; default 0.5)")
     args = p.parse_args()
     args.slerp = min(max(args.slerp, 0.0), 1.0)
     args.smooth = min(max(args.smooth, 0.0), 0.99)
+    args.debug_every = max(1, args.debug_every)
     if args.tag_size <= 0:
         p.error("--tag-size deve essere > 0")
     return args
@@ -403,6 +595,9 @@ def main():
     last_pose, last_seen = None, 0.0
     last_print = 0.0
     dbg_prev_pos, dbg_prev_t, dbg_cam_vel = None, None, None   # --debug-axes: velocita' tag (frame camera)
+    # debug orientamento tag vs IMU (gyro-only)
+    orient = {"seeded": False, "seed_bias_ready": False, "R_prev": None, "t_prev": None,
+              "w_tag": None, "frames": 0}
     start = time.monotonic()
     zeroed = False
     active = False          # cursore attivo (True dopo INVIO; SPAZIO alterna pausa)
@@ -415,6 +610,7 @@ def main():
         # rileggi il file: l'utente puo' aver editato centro_tag_imu a mano -> applica al volo
         data = TF.load(tf_path)
         state["T5"] = TF.t_centro_tag_imu(data, invert_cli)
+        orient["seeded"] = False          # riallinea l'IMU gyro-only al tag con la T5 nuova
 
         if not fusion.set_zero():
             print("Nessuna posa disponibile: inquadra il tag (e attendi l'IMU), poi INVIO.", flush=True)
@@ -449,6 +645,21 @@ def main():
                         v = (tp - dbg_prev_pos) / (t_cam - dbg_prev_t)
                         dbg_cam_vel = v if dbg_cam_vel is None else 0.5 * dbg_cam_vel + 0.5 * v
                     dbg_prev_pos, dbg_prev_t = tp, t_cam
+                # velocita' angolare del tag dalla camera (rad/s, frame tag) per il confronto col gyro
+                R_now = np.asarray(pose["R"], dtype=float)
+                if orient["R_prev"] is not None and t_cam - orient["t_prev"] > 1e-3 \
+                        and t_cam - orient["t_prev"] < TAG_LOST_HOLD_S:
+                    w = _log_so3(orient["R_prev"].T @ R_now) / (t_cam - orient["t_prev"])
+                    orient["w_tag"] = w if orient["w_tag"] is None else 0.5 * orient["w_tag"] + 0.5 * w
+                orient["R_prev"], orient["t_prev"] = R_now, t_cam
+                # (ri)semina l'IMU gyro-only sul tag: al primo aggancio, quando il bias diventa
+                # pronto, dopo INVIO o col tasto 'r'
+                bias_ok = fusion.bias_ready
+                if not orient["seeded"] or (bias_ok and not orient["seed_bias_ready"]):
+                    fusion.seed_gyro_only(R_now @ state["T5"][:3, :3])
+                    orient["seeded"], orient["seed_bias_ready"] = True, bias_ok
+                    print("[orient] IMU gyro-only riallineata al tag (R_tag @ R5).", flush=True)
+                orient["frames"] += 1
 
             if args.auto_zero and not zeroed and now - start > args.auto_zero:
                 if do_zero_and_center():
@@ -463,6 +674,8 @@ def main():
                     keys.put("enter")
                 elif k == 32:
                     keys.put("space")
+                elif k == ord("r"):              # riallinea l'IMU gyro-only al tag (azzera la deriva)
+                    orient["seeded"] = False
                 elif k in (ord("q"), 27):
                     break
             while not keys.empty():
@@ -484,6 +697,20 @@ def main():
                         mouse.move(res[0], res[1])
 
             snap = fusion.snapshot(now)
+
+            # ---- confronto orientamento TAG (camera) vs IMU (solo gyro) + gravita' ----
+            dbg_pose = pose if pose is not None else (
+                last_pose if (last_pose is not None and now - last_seen < TAG_LOST_HOLD_S) else None)
+            R_imu_gyro = (None if snap.get("quaternion_gyro_only") is None
+                          else Q.matrix(snap["quaternion_gyro_only"]))
+            orient_dbg = None
+            if dbg_pose is not None:
+                orient_dbg = orientation_debug(np.asarray(dbg_pose["R"], dtype=float), state["T5"][:3, :3],
+                                               R_imu_gyro, snap.get("acc_grav"),
+                                               orient["w_tag"], snap.get("gyro_imu"))
+                if pose is not None and not args.no_debug_orient and orient["frames"] % args.debug_every == 0:
+                    print_orientation_debug(orient_dbg)
+
             if now - last_print > 0.1:          # stampa ~10 Hz
                 last_print = now
                 if snap["has_zero"]:
@@ -529,10 +756,9 @@ def main():
                 draw_preview(cv2, frame, corners, ids, status_lines(snap))
                 if not args.no_overlay:
                     # posa per l'overlay: quella del frame corrente, o l'ultima se fresca
-                    op = pose if pose is not None else (
-                        last_pose if (last_pose is not None and now - last_seen < TAG_LOST_HOLD_S) else None)
-                    draw_axes_overlay(cv2, frame, op, state["T5"], snap.get("acc_grav"),
-                                      overlay_mtx, overlay_dist, args.tag_size)
+                    draw_axes_overlay(cv2, frame, dbg_pose, state["T5"], snap.get("acc_grav"),
+                                      overlay_mtx, overlay_dist, args.tag_size,
+                                      R_imu_gyro=R_imu_gyro, dbg=orient_dbg)
                 cv2.imshow(PREVIEW_WINDOW, frame)
                 if cv2.getWindowProperty(PREVIEW_WINDOW, cv2.WND_PROP_VISIBLE) < 1:
                     break
