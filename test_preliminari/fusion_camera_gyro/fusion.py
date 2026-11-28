@@ -36,6 +36,7 @@ class GyroCameraFusion:
     STALE = 0.5          # s: oltre questo vuoto temporale lo stato gyro si azzera
     BIAS_SAMPLES = 150   # campioni fermi per stimare il bias statico del gyro
     BIAS_MAX_RATE = np.radians(3.0)   # |gyro| sotto cui la scheda e' "ferma"
+    GRAV_EMA = 0.02      # media mobile lenta per stimare la gravita' (debug assi)
 
     def __init__(self, slerp_gain=0.15, clock=time.monotonic, r_gyro_to_tag=None):
         self.slerp_gain = float(slerp_gain)
@@ -44,6 +45,8 @@ class GyroCameraFusion:
         # Allineamento assi gyro->tag: default identita' (l'inversione assi e' in centro_tag_imu).
         self.R_gyro_to_tag = np.eye(3) if r_gyro_to_tag is None else np.asarray(r_gyro_to_tag, dtype=float)
         self.btn = 0             # ultimo stato pulsanti (byte bit-packed) dal frame BLE
+        self.acc = None          # ultimo accelerometro grezzo (m/s^2, frame IMU) - debug assi
+        self.acc_grav = None     # stima gravita' (media mobile) per isolare l'accel dinamica
 
         self.q = None             # orientamento fuso corrente (corpo->mondo/camera)
         self.t_gyro = None        # timestamp ultimo campione gyro integrato
@@ -76,6 +79,17 @@ class GyroCameraFusion:
             if values is not None:               # stato pulsanti (byte bit-packed) dal frame BLE
                 try:
                     self.btn = int(values[0]) & ((1 << NUM_BUTTONS) - 1)
+                except (TypeError, ValueError, IndexError):
+                    pass
+                try:                              # accelerometro grezzo (m/s^2) solo per debug assi
+                    acc = np.array(values[1:4], dtype=float)
+                    if acc.size == 3 and np.all(np.isfinite(acc)):
+                        self.acc = acc
+                        if self.acc_grav is None:
+                            self.acc_grav = acc.copy()
+                        else:
+                            a = self.GRAV_EMA
+                            self.acc_grav = (1.0 - a) * self.acc_grav + a * acc
                 except (TypeError, ValueError, IndexError):
                     pass
             omega = self.R_gyro_to_tag @ np.asarray(gyro_rad, dtype=float)
@@ -179,6 +193,9 @@ class GyroCameraFusion:
                     p_rel = (self.R_ref_T @ (self.p_cam - self.p_ref)).tolist()
             cam_age = None if self.t_cam is None else max(0.0, now - self.t_cam)
             btn_str = "".join("1" if self.btn & (1 << i) else "0" for i in range(NUM_BUTTONS))
+            acc = None if self.acc is None else self.acc.tolist()
+            acc_dyn = (None if self.acc is None or self.acc_grav is None
+                       else (self.acc - self.acc_grav).tolist())
             return dict(
                 has_pose=has_pose,
                 btn=self.btn,
@@ -190,6 +207,8 @@ class GyroCameraFusion:
                 quaternion_rel=None if q_rel is None else q_rel.tolist(),
                 rpy_rel=rpy_rel,
                 position_rel=p_rel,
+                acc=acc,
+                acc_dyn=acc_dyn,
                 cam_age=cam_age,
                 gyro_hz=self._rate(self._gyro_stamps, now),
                 cam_hz=self._rate(self._cam_stamps, now),

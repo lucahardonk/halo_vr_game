@@ -75,6 +75,36 @@ senza deriva.
 - In modalita' `--demo` il mouse e' **disattivato** apposta (non ruba il cursore nei test);
   usa `--no-mouse` per disattivarlo anche sull'hardware reale.
 
+### Diagnosi assi (`--debug-axes`)
+
+Se muovendo il tag a **destra/sinistra** il cursore si **alza/abbassa** (invece di restare
+sulla linea orizzontale), gli assi della camera e quelli dell'IMU **non combaciano**. Con
+`--debug-axes` il programma stampa, ad ogni riga, tre righe extra per capirlo:
+
+```
+[axes] CAM  vel(cam)=[+..  +..  +..] m/s  dom=+X destra | CAM->tag=[..] dom=+X destra
+[axes] IMU  acc_din(imu)=[+.. +.. +..] m/s2 dom=+Y ala-sx | IMU->tag=[..] dom=+X destra
+[axes] confronto nel frame TAG -> asse spostamento vs asse accel: SI (stesso asse)
+```
+
+- `CAM vel(cam)` = **direzione in cui si sta spostando il tag** vista dalla camera (frame camera:
+  X destra, Y giu', Z lontano). `dom` indica l'asse dominante con segno ed etichetta.
+- `CAM->tag` = la stessa velocita' riportata nel **frame del tag** (usando l'orientamento fuso).
+- `IMU acc_din(imu)` = **accelerazione dinamica** dell'IMU (gravita' gia' sottratta, frame IMU:
+  X muso, Y ala-sx, Z dorso).
+- `IMU->tag` = la stessa accelerazione portata nel **frame del tag** con la matrice di
+  allineamento `centro_tag_imu` (`T5`).
+- L'ultima riga confronta, **nel frame del tag**, l'asse dello spostamento (camera) con l'asse
+  dell'accelerazione (IMU), **ignorando il segno**: `SI` = stesso asse (allineamento giusto),
+  `NO (assi diversi!)` = la matrice di allineamento ruota male (origine del problema dx/sx -> su/giu').
+
+Come usarlo: lancia con `--debug-axes`, poi fai una **spinta decisa** del tag solo verso
+**destra** e guarda che `CAM->tag` e `IMU->tag` cadano sullo **stesso asse**. Ripeti per
+**alto/basso**. Nota: l'accelerometro misura l'**accelerazione**, non la velocita': durante la
+spinta punta nel verso del moto, in **frenata si inverte** — per questo confrontiamo l'asse
+(non il verso) e serve un movimento deciso, non lentissimo. In `--demo` l'IMU sintetica manda
+solo gravita', quindi `acc_din` resta "fermo": serve l'hardware vero per leggere l'accel.
+
 ## Trasformazione, inversione assi e offset (`transforms.json`)
 
 La geometria sta in **un solo file JSON** (`transforms.json`, accanto allo script — override con

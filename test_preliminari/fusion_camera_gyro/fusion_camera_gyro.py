@@ -39,6 +39,40 @@ def _pose_to_T(q, p):
     return T
 
 
+# --------------------------------------------------- debug assi (--debug-axes)
+# Etichette per asse (positivo, negativo) nei vari frame.
+#  Camera (OpenCV) e Tag (dopo FLIP in camera_tag.py): X destra, Y giu', Z lontano dalla camera.
+#  IMU (convenzione aeroplano del firmware): X muso, Y ala-sx, Z dorso.
+_CAM_LAB = [("destra", "sinistra"), ("giu'", "su"), ("lontano", "vicino")]
+_TAG_LAB = [("destra", "sinistra"), ("giu'", "su"), ("lontano", "vicino")]
+_IMU_LAB = [("muso", "coda"), ("ala-sx", "ala-dx"), ("dorso", "pancia")]
+
+
+def _dom_axis(vec, labels, thresh):
+    """Asse dominante di un vettore 3D: ritorna (indice|None, stringa_etichetta, modulo).
+    Sotto 'thresh' lo consideriamo fermo (indice None) per non leggere il rumore."""
+    if vec is None:
+        return (None, "n/d", 0.0)
+    v = np.asarray(vec, dtype=float)
+    if v.size != 3 or not np.all(np.isfinite(v)):
+        return (None, "n/d", 0.0)
+    i = int(np.argmax(np.abs(v)))
+    mag = float(abs(v[i]))
+    if mag < thresh:
+        return (None, "fermo", mag)
+    pos = v[i] >= 0
+    name = labels[i][0] if pos else labels[i][1]
+    tag = ("+" if pos else "-") + "XYZ"[i]
+    return (i, f"{tag} {name}", mag)
+
+
+def _fmt3(vec):
+    if vec is None:
+        return "[  n/d  ]"
+    v = np.asarray(vec, dtype=float)
+    return "[" + " ".join(f"{x:+.2f}" for x in v) + "]"
+
+
 # ----------------------------------------------------------------- moto sintetico
 def make_truth():
     """truth(t) -> (posizione m, quaternione). Moto liscio usato da camera e gyro sintetici."""
@@ -139,6 +173,9 @@ def parse_args():
     p.add_argument("--invert-x", action="store_true", help="inverti la direzione sull'asse X (prova al volo)")
     p.add_argument("--invert-y", action="store_true", help="inverti la direzione sull'asse Y (prova al volo)")
     p.add_argument("--invert-z", action="store_true", help="inverti la direzione sull'asse Z (prova al volo)")
+    p.add_argument("--debug-axes", action="store_true",
+                   help="stampa il confronto fra direzione di spostamento del tag (camera) e "
+                        "accelerazione dell'IMU, per capire se gli assi combaciano")
     p.add_argument("--smooth", type=float, default=0.5,
                    help="smoothing cursore 0..1 (0=nessuno, alto=piu' liscio ma piu' lag; default 0.5)")
     args = p.parse_args()
@@ -243,6 +280,7 @@ def main():
 
     last_pose, last_seen = None, 0.0
     last_print = 0.0
+    dbg_prev_pos, dbg_prev_t, dbg_cam_vel = None, None, None   # --debug-axes: velocita' tag (frame camera)
     start = time.monotonic()
     zeroed = False
     active = False          # cursore attivo (True dopo INVIO; SPAZIO alterna pausa)
@@ -283,6 +321,12 @@ def main():
             if pose is not None:
                 fusion.correct(np.array(pose["quaternion"]), np.array(pose["position"]), t_cam)
                 last_pose, last_seen = pose, t_cam
+                if args.debug_axes:                       # velocita' del tag nel frame camera (m/s)
+                    tp = np.asarray(pose["position"], dtype=float)
+                    if dbg_prev_t is not None and t_cam > dbg_prev_t:
+                        v = (tp - dbg_prev_pos) / (t_cam - dbg_prev_t)
+                        dbg_cam_vel = v if dbg_cam_vel is None else 0.5 * dbg_cam_vel + 0.5 * v
+                    dbg_prev_pos, dbg_prev_t = tp, t_cam
 
             if args.auto_zero and not zeroed and now - start > args.auto_zero:
                 if do_zero_and_center():
@@ -329,6 +373,33 @@ def main():
                 elif snap["has_pose"]:
                     print(f"[attesa zero] gyro {snap['gyro_hz']:.0f} Hz, camera {snap['cam_hz']:.0f} Hz "
                           f"— {'bias ok' if snap['bias_ready'] else 'stima bias...'}   BTN={snap['btn_str']}", flush=True)
+
+                if args.debug_axes:
+                    # (1) direzione spostamento del tag vista dalla CAMERA (frame camera, m/s)
+                    i_cam, l_cam, m_cam = _dom_axis(dbg_cam_vel, _CAM_LAB, 0.03)
+                    # (2) velocita' camera ruotata nel frame del TAG (usa l'orientamento fuso tag->camera)
+                    vel_tag = None
+                    fp = fusion.fused_pose()
+                    if dbg_cam_vel is not None and fp is not None:
+                        vel_tag = Q.matrix(fp[0]).T @ np.asarray(dbg_cam_vel, dtype=float)
+                    i_vt, l_vt, _ = _dom_axis(vel_tag, _TAG_LAB, 0.03)
+                    # (3) accelerazione dinamica dell'IMU (frame IMU, m/s^2, gravita' sottratta)
+                    i_imu, l_imu, m_imu = _dom_axis(snap["acc_dyn"], _IMU_LAB, 0.6)
+                    # (4) stessa accel portata nel frame del TAG con la matrice di allineamento T5
+                    acc_tag = None
+                    if snap["acc_dyn"] is not None:
+                        acc_tag = state["T5"][:3, :3] @ np.asarray(snap["acc_dyn"], dtype=float)
+                    i_at, l_at, _ = _dom_axis(acc_tag, _TAG_LAB, 0.6)
+                    # confronto nel frame TAG (ignora il segno: in decelerazione l'accel si inverte)
+                    if i_vt is None or i_at is None:
+                        match = "muovi il tag"
+                    else:
+                        match = "SI (stesso asse)" if i_vt == i_at else "NO (assi diversi!)"
+                    print(f"  [axes] CAM  vel(cam)={_fmt3(dbg_cam_vel)} m/s  dom={l_cam:<13}"
+                          f" | CAM->tag={_fmt3(vel_tag)} dom={l_vt}", flush=True)
+                    print(f"  [axes] IMU  acc_din(imu)={_fmt3(snap['acc_dyn'])} m/s2  dom={l_imu:<11}"
+                          f" | IMU->tag={_fmt3(acc_tag)} dom={l_at}", flush=True)
+                    print(f"  [axes] confronto nel frame TAG -> asse spostamento vs asse accel: {match}", flush=True)
 
             if preview:
                 if frame is None:
