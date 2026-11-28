@@ -43,10 +43,16 @@ diventa lo **0**. Da quel momento l'uscita e' **relativa** allo zero:
 - orientamento relativo `R/P/Y` in gradi;
 - posizione relativa `x/y/z` in metri, espressa nel frame dello zero.
 
-**INVIO fa due cose insieme:** azzera l'orientamento **e centra il cursore** sul monitor,
-calibrando il puntatore sulla posa fusa corrente. Premi INVIO di nuovo in qualunque momento
-per ri-azzerare + ri-centrare. Premi **SPAZIO** per mettere **in pausa / riattivare** il
-movimento del cursore (utile per riprendere il controllo con la mano).
+**INVIO fa tre cose insieme:** azzera l'orientamento **e centra il cursore** sul monitor
+(calibrando il puntatore sulla posa fusa corrente), **salva lo zero** nel file `transforms.json`
+(lo **sovrascrive**) e **ricarica le trasformazioni** T4/T5 dal file (cosi' gli edit a mano si
+applicano senza riavviare). Premi INVIO di nuovo in qualunque momento per ri-azzerare +
+ri-centrare. Premi **SPAZIO** per mettere **in pausa / riattivare** il movimento del cursore
+(utile per riprendere il controllo con la mano).
+
+Nella riga di stato periodica (`[out ...Hz gyro / ...Hz cam] RPY=[...] pos=[...] BTN=...`)
+il campo **`BTN`** mostra lo stato dei **7 pulsanti** dell'IMU (bit0..bit6, `1` = premuto),
+come nel vecchio visualizzatore `bluetooth_test`.
 
 ### Come si muove il cursore
 
@@ -68,6 +74,30 @@ senza deriva.
 - In modalita' `--demo` il mouse e' **disattivato** apposta (non ruba il cursore nei test);
   usa `--no-mouse` per disattivarlo anche sull'hardware reale.
 
+## Allineamento assi e offset (`transforms.json`)
+
+Tutte le trasformazioni geometriche stanno in **un solo file JSON** (`transforms.json`, accanto
+allo script — override con `--transforms`), facile da editare a mano. Viene creato ai valori
+**identita'** al primo avvio. Ogni blocco ha un **nome leggibile** (`_nome`/`_descrizione`): nel
+codice si usano i numeri (T4, T5), tu vedi i nomi.
+
+| blocco | nome | a cosa serve |
+|--------|------|--------------|
+| `tag_imu` | **T4 — Allineamento assi: giroscopio (IMU) → tag** | rotazione che porta gli assi del **gyro** a coincidere con quelli del **tag**. E' il knob principale quando il cursore gira sull'asse sbagliato o al contrario. Solo rotazione (`rotazione_gradi_xyz`). |
+| `imu_centro_tag` | **T5 — Da IMU al centro del tag (roto-traslazione)** | posa dell'IMU rispetto al **centro** del tag (non il vertice): rotazione fine applicata al puntamento (`rotazione_gradi_xyz`) + offset fisico di montaggio (`traslazione_m_xyz`, metri). |
+| `zero` | **Zero (riferimento)** | quaternione + posizione catturati con INVIO. **Sovrascritto** a ogni INVIO; le altre trasformazioni, editate a mano, vengono **conservate**. |
+
+Angoli in **gradi**, ordine **xyz** con `R = Rz @ Ry @ Rx`; traslazioni in **metri**.
+
+**Per tarare l'allineamento assi:** apri `transforms.json`, modifica
+`tag_imu.rotazione_gradi_xyz` (es. `[0, 0, 90]` per ruotare di 90° attorno a Z), salva e premi
+**INVIO** nel programma — gli edit si applicano **al volo**, senza riavviare. Se la posizione
+del raggio e' giusta ma inclinata, usa `imu_centro_tag.rotazione_gradi_xyz`; per l'offset di
+montaggio dell'IMU rispetto al centro del tag usa `imu_centro_tag.traslazione_m_xyz`.
+
+> Dato che l'INVIO salva lo `zero` nel file, `transforms.json` diventa "modificato" per git: se
+> non vuoi tracciare lo zero puoi aggiungerlo a `.gitignore`.
+
 ## Camera capovolta (`--rot180`)
 
 Se monti la **camera a testa in giu'**, passa `--rot180`: ruoto il feed di **180 gradi**
@@ -80,7 +110,8 @@ esatto del sensore 640x480.
 | file | cosa fa |
 |------|---------|
 | `fusion_camera_gyro.py` | avvio: apre camera + IMU, ciclo predict/correct, controllo mouse, INVIO=zero+centra |
-| `fusion.py` | `GyroCameraFusion`: predict (gyro), correct (slerp verso camera), set_zero, fused_pose, snapshot |
+| `fusion.py` | `GyroCameraFusion`: predict (gyro), correct (slerp verso camera), set_zero, fused_pose, stato pulsanti, snapshot |
+| `transforms.py` | trasformazioni in un solo JSON (T4 `tag_imu`, T5 `imu_centro_tag`, `zero`): load/save, matrici euler, `save_zero` |
 | `mouse_pointer.py` | controllo mouse "laser pointer": geometria monitor, backend uinput/pyautogui, tasti globali, `ScreenMapper` |
 | `quaternion.py` | quaternioni Hamilton (solo numpy): multiply, slerp, matrice, rotvec, euler |
 | `camera_tag.py` | `CameraSource` (Kinect v1 + AprilTag, da mouse_control) e `SyntheticCamera` |

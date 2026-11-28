@@ -1,0 +1,32 @@
+{
+  "_nota": "Angoli in GRADI (xyz, R = Rz@Ry@Rx), traslazioni in METRI. Modifica tag_imu/imu_centro_tag a mano; 'zero' e' sovrascritto a ogni INVIO. Le modifiche vengono rilette a ogni INVIO (non serve riavviare).",
+  "tag_imu": {
+    "_nome": "T4 - Allineamento assi: giroscopio (IMU) -> tag",
+    "_descrizione": "Rotazione che porta gli assi del giroscopio a coincidere con quelli del tag. Usa questo se il cursore si muove sull'asse sbagliato o al contrario (es. ruoti attorno a un asse e il cursore va in un altro).",
+    "rotazione_gradi_xyz": [
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  "imu_centro_tag": {
+    "_nome": "T5 - Da IMU al centro del tag (roto-traslazione)",
+    "_descrizione": "Posa dell'IMU rispetto al CENTRO del tag (non il vertice): rotazione fine aggiuntiva applicata al puntamento + offset fisico di montaggio in metri. Usa la rotazione per inclinare il raggio, la traslazione per l'offset dell'IMU rispetto al centro del tag.",
+    "rotazione_gradi_xyz": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "traslazione_m_xyz": [
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  "zero": {
+    "_nome": "Zero (riferimento) - sovrascritto a ogni INVIO",
+    "_descrizione": "Orientamento e posizione di riferimento catturati con INVIO. Salvati qui per registro/debug; le trasformazioni sopra NON vengono toccate.",
+    "quaternione_wxyz": null,
+    "posizione_m_xyz": null
+  }
+}

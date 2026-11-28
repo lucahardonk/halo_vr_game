@@ -146,10 +146,65 @@ def test_screen_mapper():
     print("ok  ScreenMapper (calibra al centro, posa identica resta, rotazione sposta)")
 
 
+def test_btn_state():
+    """predict() estrae lo stato dei 7 pulsanti dal frame BLE (values[0]) -> btn_str."""
+    f = GyroCameraFusion()
+    f.bias_ready = True
+    snap = f.snapshot(now=0.0)
+    _assert(snap["btn_str"] == "0000000", f"btn iniziale non nullo: {snap['btn_str']}")
+    # values = (btn, ax,ay,az, gx,gy,gz, mx,my,mz); btn=0b1010001 -> bit0,bit4,bit6
+    f.predict([0, 0, 0], now=0.0, values=(0b1010001, 0, 0, 9.8, 0, 0, 0, 0, 0, 0))
+    snap = f.snapshot(now=0.0)
+    _assert(snap["btn_str"] == "1000101", f"btn_str atteso 1000101, ottenuto {snap['btn_str']}")
+    _assert(snap["btn"] == 0b1010001, "btn (byte) non corrisponde")
+    print("ok  stato pulsanti da predict (btn_str 7 bit)")
+
+
+def test_transforms_module():
+    """Modulo transforms: euler identita', T4 default identita', roundtrip load/save su file
+    temporaneo, e save_zero che sovrascrive 'zero' conservando T4/T5 editati a mano."""
+    import json
+    import os
+    import tempfile
+    import transforms as TF
+
+    # identita' per rotazione nulla
+    _assert(np.allclose(TF.euler_matrix([0, 0, 0]), np.eye(3)), "euler_matrix([0,0,0]) != I")
+    # T4 e T5 di default sono l'identita'
+    _assert(np.allclose(TF.r_gyro_to_tag(TF.DEFAULT), np.eye(3)), "T4 default != I")
+    _assert(np.allclose(TF.t_imu_centro_tag(TF.DEFAULT), np.eye(4)), "T5 default != I")
+    # euler 90 deg attorno a Z
+    Rz = TF.euler_matrix([0, 0, 90])
+    _assert(np.allclose(Rz @ np.array([1, 0, 0]), [0, 1, 0], atol=1e-9), "Rz(90) errata")
+
+    d = tempfile.mkdtemp()
+    path = os.path.join(d, "transforms.json")
+    try:
+        data = TF.load(path)                         # crea il file ai default
+        _assert(os.path.exists(path), "load non ha creato il file di default")
+        # edita T4 a mano e salva
+        data["tag_imu"]["rotazione_gradi_xyz"] = [0, 0, 90]
+        TF.save(path, data)
+        data2 = TF.load(path)
+        _assert(data2["tag_imu"]["rotazione_gradi_xyz"] == [0, 0, 90], "edit T4 non persistito")
+        # save_zero sovrascrive SOLO lo zero, conserva T4
+        TF.save_zero(path, [1, 0, 0, 0], [0.1, 0.2, 0.3])
+        data3 = TF.load(path)
+        _assert(data3["zero"]["quaternione_wxyz"] == [1, 0, 0, 0], "zero quaternione non salvato")
+        _assert(data3["zero"]["posizione_m_xyz"] == [0.1, 0.2, 0.3], "zero posizione non salvata")
+        _assert(data3["tag_imu"]["rotazione_gradi_xyz"] == [0, 0, 90], "save_zero ha perso T4!")
+        with open(path, encoding="utf-8") as fh:     # il file e' JSON valido
+            json.load(fh)
+    finally:
+        import shutil
+        shutil.rmtree(d, ignore_errors=True)
+    print("ok  transforms (euler, T4/T5 default, load/save, save_zero conserva T4)")
+
+
 def main():
     tests = [test_matrix_roundtrip, test_rotvec_and_multiply, test_slerp_endpoints_and_mid,
              test_predict_integrates_gyro, test_zero_relative_output, test_stale_gap_resets,
-             test_fused_pose, test_screen_mapper]
+             test_fused_pose, test_screen_mapper, test_btn_state, test_transforms_module]
     failed = 0
     for t in tests:
         try:

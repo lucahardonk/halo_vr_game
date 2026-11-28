@@ -24,8 +24,10 @@ import numpy as np
 
 import quaternion as Q
 
-# IMU solidale al tag: nessuna rotazione tra frame gyro e frame tag (vedi docstring).
+# IMU solidale al tag: default nessuna rotazione tra frame gyro e frame tag (vedi docstring).
+# Si puo' sovrascrivere a runtime con set_r_gyro_to_tag() (matrice T4 da transforms.json).
 R_GYRO_TO_TAG = np.eye(3)
+NUM_BUTTONS = 7      # pulsanti bit-packed nel frame BLE (bit0..bit6, come bluetooth_test.ino)
 
 
 class GyroCameraFusion:
@@ -35,10 +37,13 @@ class GyroCameraFusion:
     BIAS_SAMPLES = 150   # campioni fermi per stimare il bias statico del gyro
     BIAS_MAX_RATE = np.radians(3.0)   # |gyro| sotto cui la scheda e' "ferma"
 
-    def __init__(self, slerp_gain=0.15, clock=time.monotonic):
+    def __init__(self, slerp_gain=0.15, clock=time.monotonic, r_gyro_to_tag=None):
         self.slerp_gain = float(slerp_gain)
         self.clock = clock
         self.lock = threading.RLock()
+        # T4 (tag_imu): allineamento assi giroscopio -> tag. Default identita'.
+        self.R_gyro_to_tag = np.eye(3) if r_gyro_to_tag is None else np.asarray(r_gyro_to_tag, dtype=float)
+        self.btn = 0             # ultimo stato pulsanti (byte bit-packed) dal frame BLE
 
         self.q = None             # orientamento fuso corrente (corpo->mondo/camera)
         self.t_gyro = None        # timestamp ultimo campione gyro integrato
@@ -64,11 +69,16 @@ class GyroCameraFusion:
     def predict(self, gyro_rad, now=None, values=None):
         """gyro_rad: velocita' angolare (rad/s) nel frame IMU. Integra q nel tempo.
 
-        'values' e' il frame grezzo BLE (btn+acc+gyro+mag); qui non serve ma lo accettiamo
-        perche' sia ImuBle sia SyntheticImu passano il payload completo al callback."""
+        'values' e' il frame grezzo BLE (btn+acc+gyro+mag): da qui leggiamo lo stato dei
+        pulsanti (values[0]); acc e mag non servono alla fusione gyro+camera."""
         now = self.clock() if now is None else now
         with self.lock:
-            omega = R_GYRO_TO_TAG @ np.asarray(gyro_rad, dtype=float)
+            if values is not None:               # stato pulsanti (byte bit-packed) dal frame BLE
+                try:
+                    self.btn = int(values[0]) & ((1 << NUM_BUTTONS) - 1)
+                except (TypeError, ValueError, IndexError):
+                    pass
+            omega = self.R_gyro_to_tag @ np.asarray(gyro_rad, dtype=float)
             if not np.all(np.isfinite(omega)):
                 return
             self.gyro_count += 1
@@ -117,6 +127,12 @@ class GyroCameraFusion:
             else:
                 self.q = Q.slerp(self.q, q_cam, self.slerp_gain)
 
+    # ---------------------------------------------------------------- transforms
+    def set_r_gyro_to_tag(self, R):
+        """Aggiorna a runtime la matrice T4 (allineamento assi gyro->tag) da transforms.json."""
+        with self.lock:
+            self.R_gyro_to_tag = np.asarray(R, dtype=float)
+
     # ---------------------------------------------------------------- zero
     def set_zero(self):
         """Cattura lo zero (orientamento fuso + posizione camera correnti). Serve una posa."""
@@ -127,6 +143,15 @@ class GyroCameraFusion:
             self.p_ref = self.p_cam.copy()
             self.R_ref_T = Q.matrix(self.q_ref).T
             return True
+
+    def get_zero(self):
+        """Ritorna (q_ref, p_ref) dello zero correnti sotto lock, o None se non ancora fissato.
+
+        Serve a salvare lo zero su transforms.json quando l'utente preme INVIO."""
+        with self.lock:
+            if self.q_ref is None or self.p_ref is None:
+                return None
+            return self.q_ref.copy(), self.p_ref.copy()
 
     # ---------------------------------------------------------------- pose fusa
     def fused_pose(self):
@@ -153,8 +178,11 @@ class GyroCameraFusion:
                 if self.p_cam is not None:
                     p_rel = (self.R_ref_T @ (self.p_cam - self.p_ref)).tolist()
             cam_age = None if self.t_cam is None else max(0.0, now - self.t_cam)
+            btn_str = "".join("1" if self.btn & (1 << i) else "0" for i in range(NUM_BUTTONS))
             return dict(
                 has_pose=has_pose,
+                btn=self.btn,
+                btn_str=btn_str,
                 has_zero=has_zero,
                 bias_ready=self.bias_ready,
                 bias_deg=np.degrees(self.bias).tolist(),

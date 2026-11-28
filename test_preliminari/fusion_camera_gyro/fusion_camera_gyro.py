@@ -25,6 +25,7 @@ import numpy as np
 import quaternion as Q
 from fusion import GyroCameraFusion
 import mouse_pointer as MP
+import transforms as TF
 
 PREVIEW_WINDOW = "fusion_camera_gyro (INVIO = zero+centra, SPAZIO = pausa, q = esci)"
 TAG_LOST_HOLD_S = 0.3
@@ -108,6 +109,9 @@ def parse_args():
     p.add_argument("--address", help="MAC IMU_BTN gia' connessa dalla GUI Ubuntu")
     p.add_argument("--slerp", type=float, default=0.15,
                    help="guadagno correzione camera 0..1 (basso=piu' liscio/piu' gyro; default 0.15)")
+    p.add_argument("--transforms", default=None,
+                   help="file JSON con tutte le trasformazioni (T4 tag_imu, T5 imu_centro_tag, zero). "
+                        "Default: transforms.json accanto allo script (creato ai valori identita' se manca)")
     p.add_argument("--demo", action="store_true", help="camera+IMU SINTETICHE, nessun hardware")
     p.add_argument("--no-preview", action="store_true", help="nessuna finestra camera")
     p.add_argument("--duration", type=float, default=0.0, help="esci dopo N secondi (0 = infinito)")
@@ -166,7 +170,18 @@ def build_sources(args, fusion):
 
 def main():
     args = parse_args()
-    fusion = GyroCameraFusion(slerp_gain=args.slerp)
+
+    # ---- trasformazioni (un solo file JSON editabile a mano): T4 tag_imu, T5 imu_centro_tag, zero ----
+    tf_path = args.transforms or TF.default_path()
+    tf_data = TF.load(tf_path)                       # crea il file ai default se manca
+    state = {"T5": TF.t_imu_centro_tag(tf_data)}     # mutabile: ricaricato a ogni INVIO
+    print(f"[transforms] {tf_path}")
+    print(f"[transforms]   {tf_data['tag_imu']['_nome']}  = {tf_data['tag_imu']['rotazione_gradi_xyz']} deg")
+    print(f"[transforms]   {tf_data['imu_centro_tag']['_nome']}  = "
+          f"{tf_data['imu_centro_tag']['rotazione_gradi_xyz']} deg / "
+          f"{tf_data['imu_centro_tag']['traslazione_m_xyz']} m")
+
+    fusion = GyroCameraFusion(slerp_gain=args.slerp, r_gyro_to_tag=TF.r_gyro_to_tag(tf_data))
 
     try:
         cam, imu, info = build_sources(args, fusion)
@@ -226,17 +241,29 @@ def main():
     rc = 0
 
     def do_zero_and_center():
-        """INVIO: fissa lo zero del gyro, calibra il puntatore sulla posa fusa corrente e
-        centra il cursore sul monitor 0. Ritorna True se riuscito (serve una posa)."""
+        """INVIO: ricarica le trasformazioni dal JSON (cosi' gli edit a mano si applicano senza
+        riavviare), fissa lo zero del gyro, calibra il puntatore sulla posa fusa corrente, centra
+        il cursore e SALVA lo zero nel file (sovrascrive). Ritorna True se riuscito (serve una posa)."""
+        # rileggi il file: l'utente puo' aver editato T4/T5 a mano -> applica al volo
+        data = TF.load(tf_path)
+        fusion.set_r_gyro_to_tag(TF.r_gyro_to_tag(data))
+        state["T5"] = TF.t_imu_centro_tag(data)
+
         if not fusion.set_zero():
             print("Nessuna posa disponibile: inquadra il tag (e attendi l'IMU), poi INVIO.", flush=True)
             return False
         if mapper is not None:
             fp = fusion.fused_pose()
             if fp is not None:
-                mapper.calibrate(_pose_to_T(fp[0], fp[1]))
+                mapper.calibrate(_pose_to_T(fp[0], fp[1]) @ state["T5"])
                 if mouse is not None and center is not None:
                     mouse.move(center[0], center[1])
+        # salva lo zero nel file (sovrascrive). Disattivato in --demo (test non interattivi).
+        if not args.demo:
+            z = fusion.get_zero()
+            if z is not None:
+                TF.save_zero(tf_path, z[0], z[1])
+                print(f"ZERO salvato in {tf_path} (sovrascritto); trasformazioni ricaricate.", flush=True)
         print("ZERO fissato: orientamento azzerato e cursore centrato sul monitor.", flush=True)
         return True
     try:
@@ -279,7 +306,7 @@ def main():
             if mouse_enabled and active and mapper is not None:
                 fp = fusion.fused_pose()
                 if fp is not None:
-                    res = mapper.map(_pose_to_T(fp[0], fp[1]))
+                    res = mapper.map(_pose_to_T(fp[0], fp[1]) @ state["T5"])
                     if res is not None:
                         mouse.move(res[0], res[1])
 
@@ -291,10 +318,10 @@ def main():
                     pos = snap["position_rel"]
                     pos_s = "   pos n/d" if pos is None else f"   pos=[{pos[0]:+.3f} {pos[1]:+.3f} {pos[2]:+.3f}]m"
                     print(f"[out {snap['gyro_hz']:3.0f}Hz gyro / {snap['cam_hz']:2.0f}Hz cam] "
-                          f"RPY=[{r:+6.1f} {p:+6.1f} {y:+6.1f}]deg{pos_s}", flush=True)
+                          f"RPY=[{r:+6.1f} {p:+6.1f} {y:+6.1f}]deg{pos_s}   BTN={snap['btn_str']}", flush=True)
                 elif snap["has_pose"]:
                     print(f"[attesa zero] gyro {snap['gyro_hz']:.0f} Hz, camera {snap['cam_hz']:.0f} Hz "
-                          f"— {'bias ok' if snap['bias_ready'] else 'stima bias...'}", flush=True)
+                          f"— {'bias ok' if snap['bias_ready'] else 'stima bias...'}   BTN={snap['btn_str']}", flush=True)
 
             if preview:
                 if frame is None:
