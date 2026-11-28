@@ -83,13 +83,51 @@ Contiene **una sola** trasformazione da tarare (`centro_tag_imu`) più lo `zero`
 
 | blocco | nome | a cosa serve |
 |--------|------|--------------|
-| `centro_tag_imu` | **Dal centro del tag all'IMU (roto-traslazione)** | posa dell'IMU rispetto al **centro** del tag (non il vertice): `rotazione_gradi_xyz` orienta/inclina il raggio, `traslazione_m_xyz` (metri) e' l'offset fisico di montaggio, `inverti_assi_xyz` inverte la **direzione** dei singoli assi. |
+| `centro_tag_imu` | **Dal centro del tag all'IMU (roto-traslazione)** | posa dell'IMU rispetto al **centro** del tag (non il vertice): la rotazione orienta gli assi dell'IMU su quelli del tag (via `rotazione_gradi_xyz` **oppure** `matrice_rotazione_3x3`), `traslazione_m_xyz` (metri) e' l'offset fisico di montaggio, `inverti_assi_xyz` e' solo una prova rapida di **segno**. |
 | `zero` | **Zero (riferimento)** | quaternione + posizione catturati con INVIO. **Sovrascritto** a ogni INVIO in automatico: **non** va editato a mano. La trasformazione sopra viene **conservata**. |
 
 Angoli in **gradi**, ordine **xyz** con `R = Rz @ Ry @ Rx`; traslazioni in **metri**.
 
-**Per invertire la direzione di un asse** metti `true` nella posizione corrispondente di
-`centro_tag_imu.inverti_assi_xyz` (ordine **[X, Y, Z]**):
+### Allineare gli assi dell'IMU al tag: matrice SO(3)
+
+Quando l'orientamento di montaggio dell'IMU e' **arbitrario** (non lo conosci, oppure poi lo
+inclini di proposito) non basta invertire un segno: serve una **vera rotazione SO(3)**, che puo'
+anche **scambiare** gli assi (es. X dell'IMU → Y del tag). Per questo c'e'
+`centro_tag_imu.matrice_rotazione_3x3`: se la valorizzi (non `null`), **sostituisce**
+`rotazione_gradi_xyz`. Convenzione: **righe = asse del tag, colonne = asse dell'IMU**; la matrice
+viene proiettata sulla SO(3) piu' vicina (SVD, determinante forzato a +1), quindi basta scrivere una
+**matrice di permutazione con segni** — non deve essere perfettamente ortonormale.
+
+```jsonc
+// identita' (IMU gia' allineato al tag)
+"matrice_rotazione_3x3": [[1,0,0],[0,1,0],[0,0,1]]
+// scambia X<->Y (X_imu -> Y_tag, Y_imu -> X_tag), Z invariato
+"matrice_rotazione_3x3": [[0,1,0],[1,0,0],[0,0,1]]
+// rotazione di +90 deg attorno a Z (X_imu -> Y_tag, Y_imu -> -X_tag)
+"matrice_rotazione_3x3": [[0,-1,0],[1,0,0],[0,0,1]]
+```
+
+Se preferisci angoli invece della matrice, lascia `matrice_rotazione_3x3: null` e usa
+`rotazione_gradi_xyz` (per esempio `[0,0,90]` = +90 deg su Z).
+
+**Roto-traslazione completa SE(3) (matrice 4×4).** Se vuoi definire rotazione **e** traslazione in
+un solo oggetto, usa `centro_tag_imu.matrice_rototrasl_4x4`: se valorizzata (non `null`) ha la
+**precedenza su tutto** (angoli, matrice 3×3 e `traslazione_m_xyz`). La parte 3×3 e' la rotazione
+(proiettata su SO(3)), l'ultima colonna `[:3,3]` e' la traslazione in metri, l'ultima riga deve essere
+`[0,0,0,1]`. Per ora l'origine resta a `0,0,0`:
+
+```jsonc
+// identita' con origine a 0,0,0
+"matrice_rototrasl_4x4": [[1,0,0, 0],
+                          [0,1,0, 0],
+                          [0,0,1, 0],
+                          [0,0,0, 1]]
+```
+
+### Inversione rapida di segno (solo per provare)
+
+`inverti_assi_xyz` **non** e' una rotazione: e' uno **specchio** (ribalta il segno/direzione di un
+asse, non lo scambia). Serve solo come prova veloce. Ordine **[X, Y, Z]**:
 
 | cosa invertire | `inverti_assi_xyz` |
 |---|---|
@@ -98,11 +136,11 @@ Angoli in **gradi**, ordine **xyz** con `R = Rz @ Ry @ Rx`; traslazioni in **met
 | asse Z | `[false, false, true]` |
 | es. X + Z | `[true, false, true]` |
 
-Salva il file e premi **INVIO** nel programma: l'edit si applica **al volo**, senza riavviare.
-I flag `--invert-x/-y/-z` fanno la stessa cosa temporaneamente (utile per **provare** quale asse
-invertire); si combinano con il JSON in **XOR** (flag + JSON sullo stesso asse = si annullano).
-Per inclinare il raggio usa `centro_tag_imu.rotazione_gradi_xyz`; per l'offset di montaggio
-dell'IMU rispetto al centro del tag usa `centro_tag_imu.traslazione_m_xyz`.
+Salva il file e premi **INVIO** nel programma: l'edit (matrice, angoli, inversioni, offset) si applica
+**al volo**, senza riavviare. I flag `--invert-x/-y/-z` fanno lo specchio temporaneamente (per
+**provare** quale asse invertire) e si combinano col JSON in **XOR** (flag + JSON sullo stesso asse =
+si annullano). Per l'offset di montaggio dell'IMU rispetto al centro del tag usa
+`centro_tag_imu.traslazione_m_xyz`.
 
 > Dato che l'INVIO salva lo `zero` nel file, `transforms.json` diventa "modificato" per git: se
 > non vuoi tracciare lo zero puoi aggiungerlo a `.gitignore`.

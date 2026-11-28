@@ -179,8 +179,14 @@ def main():
     invert_cli = (args.invert_x, args.invert_y, args.invert_z)   # flag CLI: prova al volo
     state = {"T5": TF.t_centro_tag_imu(tf_data, invert_cli)}     # mutabile: ricaricato a ogni INVIO
     d = tf_data["centro_tag_imu"]
+    if d.get("matrice_rototrasl_4x4") is not None:
+        rot_src = "matrice SE(3) 4x4"
+    elif d.get("matrice_rotazione_3x3") is not None:
+        rot_src = "matrice SO(3) 3x3"
+    else:
+        rot_src = f"{d['rotazione_gradi_xyz']} deg (euler)"
     print(f"[transforms] {tf_path}")
-    print(f"[transforms]   {d['_nome']}  = {d['rotazione_gradi_xyz']} deg / "
+    print(f"[transforms]   {d['_nome']}  = rot: {rot_src} / "
           f"{d['traslazione_m_xyz']} m / inverti(JSON)={d.get('inverti_assi_xyz')} + CLI={list(invert_cli)}")
 
     fusion = GyroCameraFusion(slerp_gain=args.slerp)

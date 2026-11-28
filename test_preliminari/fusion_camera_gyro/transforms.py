@@ -3,9 +3,18 @@
 `transforms.json` contiene UNA sola trasformazione da tarare a mano:
 
 - **centro_tag_imu** — roto-traslazione dal CENTRO del tag all'IMU: la rotazione orienta
-  gli assi, la traslazione (metri) e' l'offset fisico di montaggio dell'IMU rispetto al
-  centro del tag. Il campo `inverti_assi_xyz` inverte singolarmente gli assi X, Y, Z
-  (equivalente permanente dei flag --invert-x/-y/-z).
+  gli assi dell'IMU su quelli del tag, la traslazione (metri) e' l'offset fisico di
+  montaggio dell'IMU rispetto al centro del tag. La rotazione si puo' definire in DUE modi
+  alternativi:
+    1. `rotazione_gradi_xyz` — angoli di Eulero in gradi (default);
+    2. `matrice_rotazione_3x3` — matrice di rotazione SO(3) diretta: se presente (non null)
+       SOSTITUISCE gli angoli. Serve per allineare l'IMU al tag quando l'orientamento di
+       montaggio e' arbitrario (anche scambio di assi, non solo inversione di segno). Viene
+       proiettata sulla SO(3) piu' vicina (SVD, det forzato a +1), quindi basta scrivere una
+       matrice di permutazione con segni; non serve che sia perfettamente ortonormale.
+  Il campo `inverti_assi_xyz` e' solo una prova rapida di SEGNO (specchio, non rotazione):
+  inverte singolarmente gli assi X, Y, Z (equivalente permanente dei flag --invert-x/-y/-z).
+  Per allineare/scambiare davvero gli assi usa la matrice SO(3), non lo specchio.
 
 - **zero** — il riferimento catturato con INVIO (quaternione + posizione). Viene SOVRASCRITTO
   a ogni INVIO in automatico: NON va editato a mano. La trasformazione sopra viene conservata.
@@ -30,8 +39,19 @@ DEFAULT = {
                          "per orientare/inclinare il raggio + offset fisico di montaggio in metri. "
                          "Per invertire la direzione di un asse usa 'inverti_assi_xyz'."),
         "rotazione_gradi_xyz": [0.0, 0.0, 0.0],
+        "_matrice": ("Opzionale: matrice di rotazione 3x3 (SO(3)) dagli assi dell'IMU agli assi "
+                     "del tag. Se presente (non null) SOSTITUISCE 'rotazione_gradi_xyz'. Viene "
+                     "ri-ortonormalizzata (SVD) e forzata a determinante +1, quindi puoi anche "
+                     "scrivere una semplice matrice di permutazione con segni per allineare/scambiare "
+                     "gli assi. Righe = asse del tag, colonne = asse dell'IMU."),
+        "matrice_rotazione_3x3": None,
+        "_matrice4x4": ("Opzionale: roto-traslazione completa SE(3) come matrice 4x4 (omogenea). "
+                        "Se presente (non null) ha la PRECEDENZA su tutto: la parte 3x3 (rotazione) "
+                        "e' proiettata su SO(3), l'ultima colonna [:3,3] e' la traslazione in metri, "
+                        "l'ultima riga deve essere [0,0,0,1]. Per ora l'origine resta a 0,0,0."),
+        "matrice_rototrasl_4x4": None,
         "traslazione_m_xyz": [0.0, 0.0, 0.0],
-        "_inverti": "true/false per invertire (specchiare) l'asse: [X, Y, Z]",
+        "_inverti": "true/false per invertire (specchiare) l'asse: [X, Y, Z] (solo prova rapida di segno)",
         "inverti_assi_xyz": [False, False, False],
     },
     "zero": {
@@ -71,6 +91,28 @@ def _flip_matrix(invert_xyz):
     return np.diag(s)
 
 
+def nearest_rotation(mat):
+    """Proietta una 3x3 qualsiasi sulla rotazione SO(3) piu' vicina (SVD/Procrustes).
+
+    Ri-ortonormalizza e forza il determinante a +1: cosi' si puo' scrivere a mano una
+    matrice di permutazione con segni (per scambiare/allineare gli assi) senza doverla
+    rendere perfettamente ortonormale."""
+    R = np.array(mat, dtype=float).reshape(3, 3)
+    U, _, Vt = np.linalg.svd(R)
+    D = np.eye(3)
+    D[2, 2] = np.sign(np.linalg.det(U @ Vt)) or 1.0
+    return U @ D @ Vt
+
+
+def rotation_from(data_centro):
+    """Rotazione 3x3 dal blocco 'centro_tag_imu': usa 'matrice_rotazione_3x3' se presente
+    (ri-ortonormalizzata su SO(3)), altrimenti 'rotazione_gradi_xyz' (Euler)."""
+    m = data_centro.get("matrice_rotazione_3x3")
+    if m is None:
+        return euler_matrix(data_centro["rotazione_gradi_xyz"])
+    return nearest_rotation(m)
+
+
 def t_centro_tag_imu(data, invert_cli=(False, False, False)):
     """Roto-traslazione 4x4 dal centro del tag all'IMU.
 
@@ -81,9 +123,17 @@ def t_centro_tag_imu(data, invert_cli=(False, False, False)):
     d = data["centro_tag_imu"]
     json_inv = d.get("inverti_assi_xyz", [False, False, False])
     invert = [bool(a) ^ bool(b) for a, b in zip(json_inv, invert_cli)]
+    m4 = d.get("matrice_rototrasl_4x4")
+    if m4 is not None:                       # SE(3) completa: ha la precedenza su tutto
+        M = np.array(m4, dtype=float).reshape(4, 4)
+        R = nearest_rotation(M[:3, :3])
+        trans = M[:3, 3]
+    else:
+        R = rotation_from(d)
+        trans = [float(v) for v in d["traslazione_m_xyz"]]
     T = np.eye(4)
-    T[:3, :3] = _flip_matrix(invert) @ euler_matrix(d["rotazione_gradi_xyz"])
-    T[:3, 3] = [float(v) for v in d["traslazione_m_xyz"]]
+    T[:3, :3] = _flip_matrix(invert) @ R
+    T[:3, 3] = [float(v) for v in trans]
     return T
 
 

@@ -8,12 +8,16 @@
       0.0,
       0.0
     ],
+    "_matrice": "Opzionale: matrice di rotazione 3x3 (SO(3)) dagli assi dell'IMU agli assi del tag. Se presente (non null) SOSTITUISCE 'rotazione_gradi_xyz'. Viene ri-ortonormalizzata (SVD) e forzata a determinante +1, quindi puoi anche scrivere una semplice matrice di permutazione con segni per allineare/scambiare gli assi. Righe = asse del tag, colonne = asse dell'IMU.",
+    "matrice_rotazione_3x3": null,
+    "_matrice4x4": "Opzionale: roto-traslazione completa SE(3) come matrice 4x4 (omogenea). Se presente (non null) ha la PRECEDENZA su tutto: la parte 3x3 (rotazione) e' proiettata su SO(3), l'ultima colonna [:3,3] e' la traslazione in metri, l'ultima riga deve essere [0,0,0,1]. Per ora l'origine resta a 0,0,0.",
+    "matrice_rototrasl_4x4": null,
     "traslazione_m_xyz": [
       0.0,
       0.0,
       0.0
     ],
-    "_inverti": "true/false per invertire (specchiare) l'asse: [X, Y, Z]",
+    "_inverti": "true/false per invertire (specchiare) l'asse: [X, Y, Z] (solo prova rapida di segno)",
     "inverti_assi_xyz": [
       false,
       false,

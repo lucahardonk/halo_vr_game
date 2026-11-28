@@ -191,6 +191,30 @@ def test_transforms_module():
     Tyz = TF.t_centro_tag_imu(dd2)
     _assert(np.allclose(np.diag(Tyz[:3, :3]), [1, -1, -1]), "invert Y+Z (JSON) errato")
 
+    # matrice SO(3) diretta: sostituisce gli angoli. Permutazione X->Y, Y->-X, Z->Z
+    dm = copy.deepcopy(TF.DEFAULT)
+    dm["centro_tag_imu"]["matrice_rotazione_3x3"] = [[0, -1, 0], [1, 0, 0], [0, 0, 1]]
+    dm["centro_tag_imu"]["rotazione_gradi_xyz"] = [11, 22, 33]  # ignorati se c'e' la matrice
+    Rm = TF.t_centro_tag_imu(dm)[:3, :3]
+    _assert(np.allclose(Rm @ np.array([1, 0, 0]), [0, 1, 0], atol=1e-9), "matrice SO(3): X->Y errato")
+    _assert(np.allclose(Rm @ np.array([0, 1, 0]), [-1, 0, 0], atol=1e-9), "matrice SO(3): Y->-X errato")
+    _assert(abs(np.linalg.det(Rm) - 1.0) < 1e-9, "matrice SO(3): det != +1")
+    # nearest_rotation ri-ortonormalizza e corregge det negativo (riflessione -> rotazione)
+    Rn = TF.nearest_rotation([[1, 0, 0], [0, 1, 0], [0, 0, -1]])
+    _assert(abs(np.linalg.det(Rn) - 1.0) < 1e-9, "nearest_rotation non ha corretto det negativo")
+
+    # matrice SE(3) 4x4 completa: precedenza su tutto; origine 0,0,0 ma con offset possibile
+    ds = copy.deepcopy(TF.DEFAULT)
+    ds["centro_tag_imu"]["matrice_rototrasl_4x4"] = [[0, -1, 0, 0.0],
+                                                     [1, 0, 0, 0.0],
+                                                     [0, 0, 1, 0.0],
+                                                     [0, 0, 0, 1]]
+    ds["centro_tag_imu"]["matrice_rotazione_3x3"] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]  # ignorata
+    ds["centro_tag_imu"]["traslazione_m_xyz"] = [9, 9, 9]                              # ignorata
+    Ts = TF.t_centro_tag_imu(ds)
+    _assert(np.allclose(Ts[:3, :3] @ np.array([1, 0, 0]), [0, 1, 0], atol=1e-9), "SE(3) 4x4: rot errata")
+    _assert(np.allclose(Ts[:3, 3], [0, 0, 0]), "SE(3) 4x4: traslazione dalla 4x4 errata")
+
     d = tempfile.mkdtemp()
     path = os.path.join(d, "transforms.json")
     try:
