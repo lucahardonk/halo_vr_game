@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fusione AprilTag (Kinect v1) + gyro IMU (BLE) per l'orientamento, con correzione slerp.
 
-La camera (mouse_control) da' la posa ASSOLUTA del tag a ~30 Hz; il gyro dell'IMU, montata
+La camera (tag_mouse_control) da' la posa ASSOLUTA del tag a ~30 Hz; il gyro dell'IMU, montata
 SOLIDALE al tag, propaga l'orientamento ad alta frequenza tra un frame e l'altro. A ogni frame
 camera la deriva del gyro viene ritirata con uno slerp dolce verso la posa assoluta.
 
@@ -110,7 +110,7 @@ def parse_args():
     p.add_argument("--slerp", type=float, default=0.15,
                    help="guadagno correzione camera 0..1 (basso=piu' liscio/piu' gyro; default 0.15)")
     p.add_argument("--transforms", default=None,
-                   help="file JSON con tutte le trasformazioni (T4 tag_imu, T5 imu_centro_tag, zero). "
+                   help="file JSON con la trasformazione centro_tag_imu (+ zero automatico). "
                         "Default: transforms.json accanto allo script (creato ai valori identita' se manca)")
     p.add_argument("--demo", action="store_true", help="camera+IMU SINTETICHE, nessun hardware")
     p.add_argument("--no-preview", action="store_true", help="nessuna finestra camera")
@@ -134,9 +134,11 @@ def parse_args():
     p.add_argument("--reach", type=float, default=0.30,
                    help="meta' larghezza schermo in metri di 'portata' del puntamento (default 0.30)")
     p.add_argument("--no-mirror", action="store_true",
-                   help="NON specchiare l'asse x (usa se il cursore va a destra quando punti a sinistra)")
-    p.add_argument("--invert-y", action="store_true",
-                   help="inverti l'asse y (usa se il cursore sale quando punti in basso)")
+                   help="NON specchiare l'asse x sullo schermo (handedness camera; default: specchia)")
+    # inversione direzione sul frame di puntamento (equivalente temporaneo di inverti_assi_xyz nel JSON)
+    p.add_argument("--invert-x", action="store_true", help="inverti la direzione sull'asse X (prova al volo)")
+    p.add_argument("--invert-y", action="store_true", help="inverti la direzione sull'asse Y (prova al volo)")
+    p.add_argument("--invert-z", action="store_true", help="inverti la direzione sull'asse Z (prova al volo)")
     p.add_argument("--smooth", type=float, default=0.5,
                    help="smoothing cursore 0..1 (0=nessuno, alto=piu' liscio ma piu' lag; default 0.5)")
     args = p.parse_args()
@@ -171,17 +173,17 @@ def build_sources(args, fusion):
 def main():
     args = parse_args()
 
-    # ---- trasformazioni (un solo file JSON editabile a mano): T4 tag_imu, T5 imu_centro_tag, zero ----
+    # ---- trasformazione (un solo file JSON editabile a mano): centro_tag_imu + zero automatico ----
     tf_path = args.transforms or TF.default_path()
     tf_data = TF.load(tf_path)                       # crea il file ai default se manca
-    state = {"T5": TF.t_imu_centro_tag(tf_data)}     # mutabile: ricaricato a ogni INVIO
+    invert_cli = (args.invert_x, args.invert_y, args.invert_z)   # flag CLI: prova al volo
+    state = {"T5": TF.t_centro_tag_imu(tf_data, invert_cli)}     # mutabile: ricaricato a ogni INVIO
+    d = tf_data["centro_tag_imu"]
     print(f"[transforms] {tf_path}")
-    print(f"[transforms]   {tf_data['tag_imu']['_nome']}  = {tf_data['tag_imu']['rotazione_gradi_xyz']} deg")
-    print(f"[transforms]   {tf_data['imu_centro_tag']['_nome']}  = "
-          f"{tf_data['imu_centro_tag']['rotazione_gradi_xyz']} deg / "
-          f"{tf_data['imu_centro_tag']['traslazione_m_xyz']} m")
+    print(f"[transforms]   {d['_nome']}  = {d['rotazione_gradi_xyz']} deg / "
+          f"{d['traslazione_m_xyz']} m / inverti(JSON)={d.get('inverti_assi_xyz')} + CLI={list(invert_cli)}")
 
-    fusion = GyroCameraFusion(slerp_gain=args.slerp, r_gyro_to_tag=TF.r_gyro_to_tag(tf_data))
+    fusion = GyroCameraFusion(slerp_gain=args.slerp)
 
     try:
         cam, imu, info = build_sources(args, fusion)
@@ -200,7 +202,7 @@ def main():
                 print(ln)
             mouse = MP.make_mouse(args.mouse, mon, desk)
             mapper = MP.ScreenMapper(args.calib_dist, args.reach, not args.no_mirror,
-                                     args.invert_y, args.smooth, mon[2], mon[3])
+                                     False, args.smooth, mon[2], mon[3])
             center = (mon[2] // 2, mon[3] // 2)
             print(f"[mouse] {mouse.name} | monitor {mon[2]}x{mon[3]}+{mon[0]}+{mon[1]} "
                   f"(desktop {desk[2]}x{desk[3]})")
@@ -244,10 +246,9 @@ def main():
         """INVIO: ricarica le trasformazioni dal JSON (cosi' gli edit a mano si applicano senza
         riavviare), fissa lo zero del gyro, calibra il puntatore sulla posa fusa corrente, centra
         il cursore e SALVA lo zero nel file (sovrascrive). Ritorna True se riuscito (serve una posa)."""
-        # rileggi il file: l'utente puo' aver editato T4/T5 a mano -> applica al volo
+        # rileggi il file: l'utente puo' aver editato centro_tag_imu a mano -> applica al volo
         data = TF.load(tf_path)
-        fusion.set_r_gyro_to_tag(TF.r_gyro_to_tag(data))
-        state["T5"] = TF.t_imu_centro_tag(data)
+        state["T5"] = TF.t_centro_tag_imu(data, invert_cli)
 
         if not fusion.set_zero():
             print("Nessuna posa disponibile: inquadra il tag (e attendi l'IMU), poi INVIO.", flush=True)

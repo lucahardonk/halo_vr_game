@@ -25,7 +25,7 @@ import numpy as np
 import quaternion as Q
 
 # IMU solidale al tag: default nessuna rotazione tra frame gyro e frame tag (vedi docstring).
-# Si puo' sovrascrivere a runtime con set_r_gyro_to_tag() (matrice T4 da transforms.json).
+# L'inversione/allineamento assi vive ora in centro_tag_imu (transforms.json); qui resta identita'.
 R_GYRO_TO_TAG = np.eye(3)
 NUM_BUTTONS = 7      # pulsanti bit-packed nel frame BLE (bit0..bit6, come bluetooth_test.ino)
 
@@ -41,7 +41,7 @@ class GyroCameraFusion:
         self.slerp_gain = float(slerp_gain)
         self.clock = clock
         self.lock = threading.RLock()
-        # T4 (tag_imu): allineamento assi giroscopio -> tag. Default identita'.
+        # Allineamento assi gyro->tag: default identita' (l'inversione assi e' in centro_tag_imu).
         self.R_gyro_to_tag = np.eye(3) if r_gyro_to_tag is None else np.asarray(r_gyro_to_tag, dtype=float)
         self.btn = 0             # ultimo stato pulsanti (byte bit-packed) dal frame BLE
 

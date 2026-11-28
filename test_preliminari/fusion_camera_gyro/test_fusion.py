@@ -161,8 +161,8 @@ def test_btn_state():
 
 
 def test_transforms_module():
-    """Modulo transforms: euler identita', T4 default identita', roundtrip load/save su file
-    temporaneo, e save_zero che sovrascrive 'zero' conservando T4/T5 editati a mano."""
+    """Modulo transforms: euler identita', centro_tag_imu default identita', inversione assi
+    (JSON e CLI in XOR), roundtrip load/save e save_zero che conserva la trasformazione."""
     import json
     import os
     import tempfile
@@ -170,35 +170,51 @@ def test_transforms_module():
 
     # identita' per rotazione nulla
     _assert(np.allclose(TF.euler_matrix([0, 0, 0]), np.eye(3)), "euler_matrix([0,0,0]) != I")
-    # T4 e T5 di default sono l'identita'
-    _assert(np.allclose(TF.r_gyro_to_tag(TF.DEFAULT), np.eye(3)), "T4 default != I")
-    _assert(np.allclose(TF.t_imu_centro_tag(TF.DEFAULT), np.eye(4)), "T5 default != I")
+    # centro_tag_imu di default e' l'identita'
+    _assert(np.allclose(TF.t_centro_tag_imu(TF.DEFAULT), np.eye(4)), "centro_tag_imu default != I")
     # euler 90 deg attorno a Z
     Rz = TF.euler_matrix([0, 0, 90])
     _assert(np.allclose(Rz @ np.array([1, 0, 0]), [0, 1, 0], atol=1e-9), "Rz(90) errata")
+
+    # inversione assi: X via CLI -> diag(-1,1,1)
+    Tx = TF.t_centro_tag_imu(TF.DEFAULT, invert_cli=(True, False, False))
+    _assert(np.allclose(np.diag(Tx[:3, :3]), [-1, 1, 1]), "invert X (CLI) errato")
+    # XOR: JSON X + CLI X = nessuna inversione
+    import copy
+    dd = copy.deepcopy(TF.DEFAULT)
+    dd["centro_tag_imu"]["inverti_assi_xyz"] = [True, False, False]
+    Txx = TF.t_centro_tag_imu(dd, invert_cli=(True, False, False))
+    _assert(np.allclose(Txx[:3, :3], np.eye(3)), "XOR JSON+CLI su X non si annulla")
+    # Y+Z via JSON
+    dd2 = copy.deepcopy(TF.DEFAULT)
+    dd2["centro_tag_imu"]["inverti_assi_xyz"] = [False, True, True]
+    Tyz = TF.t_centro_tag_imu(dd2)
+    _assert(np.allclose(np.diag(Tyz[:3, :3]), [1, -1, -1]), "invert Y+Z (JSON) errato")
 
     d = tempfile.mkdtemp()
     path = os.path.join(d, "transforms.json")
     try:
         data = TF.load(path)                         # crea il file ai default
         _assert(os.path.exists(path), "load non ha creato il file di default")
-        # edita T4 a mano e salva
-        data["tag_imu"]["rotazione_gradi_xyz"] = [0, 0, 90]
+        # edita la trasformazione a mano e salva
+        data["centro_tag_imu"]["rotazione_gradi_xyz"] = [0, 0, 90]
+        data["centro_tag_imu"]["inverti_assi_xyz"] = [True, False, False]
         TF.save(path, data)
         data2 = TF.load(path)
-        _assert(data2["tag_imu"]["rotazione_gradi_xyz"] == [0, 0, 90], "edit T4 non persistito")
-        # save_zero sovrascrive SOLO lo zero, conserva T4
+        _assert(data2["centro_tag_imu"]["rotazione_gradi_xyz"] == [0, 0, 90], "edit non persistito")
+        _assert(data2["centro_tag_imu"]["inverti_assi_xyz"] == [True, False, False], "inverti non persistito")
+        # save_zero sovrascrive SOLO lo zero, conserva la trasformazione
         TF.save_zero(path, [1, 0, 0, 0], [0.1, 0.2, 0.3])
         data3 = TF.load(path)
         _assert(data3["zero"]["quaternione_wxyz"] == [1, 0, 0, 0], "zero quaternione non salvato")
         _assert(data3["zero"]["posizione_m_xyz"] == [0.1, 0.2, 0.3], "zero posizione non salvata")
-        _assert(data3["tag_imu"]["rotazione_gradi_xyz"] == [0, 0, 90], "save_zero ha perso T4!")
+        _assert(data3["centro_tag_imu"]["rotazione_gradi_xyz"] == [0, 0, 90], "save_zero ha perso la trasformazione!")
         with open(path, encoding="utf-8") as fh:     # il file e' JSON valido
             json.load(fh)
     finally:
         import shutil
         shutil.rmtree(d, ignore_errors=True)
-    print("ok  transforms (euler, T4/T5 default, load/save, save_zero conserva T4)")
+    print("ok  transforms (euler, centro_tag_imu, inversione XOR, load/save, save_zero conserva)")
 
 
 def main():

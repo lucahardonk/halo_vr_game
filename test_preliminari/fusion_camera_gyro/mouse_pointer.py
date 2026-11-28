@@ -1,4 +1,4 @@
-"""Controllo mouse "laser pointer" (metodo T1/T2/T3), portato da mouse_control/mouse_control.py.
+"""Controllo mouse "laser pointer" (metodo T1/T2/T3), portato da tag_mouse_control/tag_mouse_control.py.
 
 Qui il mouse NON viene guidato dalla sola camera ma dall'ORIENTAMENTO FUSO (camera + gyro):
 ad ogni tick il main costruisce T1 (camera->tag) con la rotazione fusa e la posizione camera,

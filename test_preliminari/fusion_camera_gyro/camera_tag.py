@@ -1,4 +1,4 @@
-"""Sorgente posa AprilTag dalla Kinect v1 (RGB), adattata da mouse_control/mouse_control.py.
+"""Sorgente posa AprilTag dalla Kinect v1 (RGB), adattata da tag_mouse_control/tag_mouse_control.py.
 
 Fornisce una CameraSource con read() -> (frame_bgr, pose, now) dove pose e':
     dict(position=[x,y,z] m, quaternion=[w,x,y,z], R=3x3)  oppure None se nessun tag.
@@ -15,7 +15,7 @@ import numpy as np
 
 import quaternion as Q
 
-# Kinect v1 RGB: intrinseci datasheet (640x480), come in mouse_control.
+# Kinect v1 RGB: intrinseci datasheet (640x480), come in tag_mouse_control.
 CAM_W, CAM_H = 640, 480
 FX, FY = 525.0, 525.0
 CX, CY = 319.5, 239.5

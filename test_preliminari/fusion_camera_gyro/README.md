@@ -1,6 +1,6 @@
 # fusion_camera_gyro — AprilTag (Kinect v1) + gyro IMU, orientamento fluido con slerp
 
-Fonde il **tracking AprilTag** della Kinect v1 (dal test `mouse_control`) con il **giroscopio
+Fonde il **tracking AprilTag** della Kinect v1 (dal test `tag_mouse_control`) con il **giroscopio
 dell'IMU** (Nano 33 BLE Sense Rev2, via BLE, dal test `bluetooth_test`).
 
 L'idea concordata in fase di brainstorming:
@@ -45,7 +45,7 @@ diventa lo **0**. Da quel momento l'uscita e' **relativa** allo zero:
 
 **INVIO fa tre cose insieme:** azzera l'orientamento **e centra il cursore** sul monitor
 (calibrando il puntatore sulla posa fusa corrente), **salva lo zero** nel file `transforms.json`
-(lo **sovrascrive**) e **ricarica le trasformazioni** T4/T5 dal file (cosi' gli edit a mano si
+(lo **sovrascrive**) e **ricarica la trasformazione** `centro_tag_imu` dal file (cosi' gli edit a mano si
 applicano senza riavviare). Premi INVIO di nuovo in qualunque momento per ri-azzerare +
 ri-centrare. Premi **SPAZIO** per mettere **in pausa / riattivare** il movimento del cursore
 (utile per riprendere il controllo con la mano).
@@ -56,7 +56,7 @@ come nel vecchio visualizzatore `bluetooth_test`.
 
 ### Come si muove il cursore
 
-Stesso metodo "laser pointer" della demo `mouse_control` (catena `T1/T2/T3`), **ma guidato
+Stesso metodo "laser pointer" della demo `tag_mouse_control` (catena `T1/T2/T3`), **ma guidato
 dall'orientamento FUSO** (camera + gyro): il raggio che esce dal tag viene proiettato sul
 piano dello schermo. Siccome l'orientamento e' aggiornato dal gyro ad alta frequenza, il
 **cursore si muove fluido anche tra un frame camera e l'altro**, e la camera lo riancora
@@ -68,32 +68,41 @@ senza deriva.
   su Wayland); se non disponibile ripiega su `pyautogui` (solo X11). Scegli con `--mouse`.
 - I tasti **INVIO/SPAZIO sono globali** (letti da `/dev/input`), quindi funzionano anche se la
   finestra della preview non e' in primo piano.
-- Se il cursore va **al contrario** sull'asse x usa `--no-mirror`; se sale quando punti in
-  basso usa `--invert-y`. `--reach` regola quanta "portata" (metri) copre mezza larghezza di
-  schermo; `--smooth` (0..1) regola la morbidezza.
+- Per **invertire la direzione** di un asse usa `--invert-x`, `--invert-y`, `--invert-z`
+  (prova al volo); per renderlo permanente metti `inverti_assi_xyz` nel JSON (vedi sotto).
+  `--no-mirror` disattiva lo specchio X dello schermo (handedness della camera). `--reach`
+  regola quanta "portata" (metri) copre mezza larghezza di schermo; `--smooth` (0..1) la morbidezza.
 - In modalita' `--demo` il mouse e' **disattivato** apposta (non ruba il cursore nei test);
   usa `--no-mouse` per disattivarlo anche sull'hardware reale.
 
-## Allineamento assi e offset (`transforms.json`)
+## Trasformazione, inversione assi e offset (`transforms.json`)
 
-Tutte le trasformazioni geometriche stanno in **un solo file JSON** (`transforms.json`, accanto
-allo script — override con `--transforms`), facile da editare a mano. Viene creato ai valori
-**identita'** al primo avvio. Ogni blocco ha un **nome leggibile** (`_nome`/`_descrizione`): nel
-codice si usano i numeri (T4, T5), tu vedi i nomi.
+La geometria sta in **un solo file JSON** (`transforms.json`, accanto allo script — override con
+`--transforms`), facile da editare a mano. Viene creato ai valori **identita'** al primo avvio.
+Contiene **una sola** trasformazione da tarare (`centro_tag_imu`) più lo `zero` automatico.
 
 | blocco | nome | a cosa serve |
 |--------|------|--------------|
-| `tag_imu` | **T4 — Allineamento assi: giroscopio (IMU) → tag** | rotazione che porta gli assi del **gyro** a coincidere con quelli del **tag**. E' il knob principale quando il cursore gira sull'asse sbagliato o al contrario. Solo rotazione (`rotazione_gradi_xyz`). |
-| `imu_centro_tag` | **T5 — Da IMU al centro del tag (roto-traslazione)** | posa dell'IMU rispetto al **centro** del tag (non il vertice): rotazione fine applicata al puntamento (`rotazione_gradi_xyz`) + offset fisico di montaggio (`traslazione_m_xyz`, metri). |
-| `zero` | **Zero (riferimento)** | quaternione + posizione catturati con INVIO. **Sovrascritto** a ogni INVIO; le altre trasformazioni, editate a mano, vengono **conservate**. |
+| `centro_tag_imu` | **Dal centro del tag all'IMU (roto-traslazione)** | posa dell'IMU rispetto al **centro** del tag (non il vertice): `rotazione_gradi_xyz` orienta/inclina il raggio, `traslazione_m_xyz` (metri) e' l'offset fisico di montaggio, `inverti_assi_xyz` inverte la **direzione** dei singoli assi. |
+| `zero` | **Zero (riferimento)** | quaternione + posizione catturati con INVIO. **Sovrascritto** a ogni INVIO in automatico: **non** va editato a mano. La trasformazione sopra viene **conservata**. |
 
 Angoli in **gradi**, ordine **xyz** con `R = Rz @ Ry @ Rx`; traslazioni in **metri**.
 
-**Per tarare l'allineamento assi:** apri `transforms.json`, modifica
-`tag_imu.rotazione_gradi_xyz` (es. `[0, 0, 90]` per ruotare di 90° attorno a Z), salva e premi
-**INVIO** nel programma — gli edit si applicano **al volo**, senza riavviare. Se la posizione
-del raggio e' giusta ma inclinata, usa `imu_centro_tag.rotazione_gradi_xyz`; per l'offset di
-montaggio dell'IMU rispetto al centro del tag usa `imu_centro_tag.traslazione_m_xyz`.
+**Per invertire la direzione di un asse** metti `true` nella posizione corrispondente di
+`centro_tag_imu.inverti_assi_xyz` (ordine **[X, Y, Z]**):
+
+| cosa invertire | `inverti_assi_xyz` |
+|---|---|
+| asse X | `[true, false, false]` |
+| asse Y | `[false, true, false]` |
+| asse Z | `[false, false, true]` |
+| es. X + Z | `[true, false, true]` |
+
+Salva il file e premi **INVIO** nel programma: l'edit si applica **al volo**, senza riavviare.
+I flag `--invert-x/-y/-z` fanno la stessa cosa temporaneamente (utile per **provare** quale asse
+invertire); si combinano con il JSON in **XOR** (flag + JSON sullo stesso asse = si annullano).
+Per inclinare il raggio usa `centro_tag_imu.rotazione_gradi_xyz`; per l'offset di montaggio
+dell'IMU rispetto al centro del tag usa `centro_tag_imu.traslazione_m_xyz`.
 
 > Dato che l'INVIO salva lo `zero` nel file, `transforms.json` diventa "modificato" per git: se
 > non vuoi tracciare lo zero puoi aggiungerlo a `.gitignore`.
@@ -111,10 +120,10 @@ esatto del sensore 640x480.
 |------|---------|
 | `fusion_camera_gyro.py` | avvio: apre camera + IMU, ciclo predict/correct, controllo mouse, INVIO=zero+centra |
 | `fusion.py` | `GyroCameraFusion`: predict (gyro), correct (slerp verso camera), set_zero, fused_pose, stato pulsanti, snapshot |
-| `transforms.py` | trasformazioni in un solo JSON (T4 `tag_imu`, T5 `imu_centro_tag`, `zero`): load/save, matrici euler, `save_zero` |
+| `transforms.py` | trasformazione `centro_tag_imu` (+ `zero` automatico): load/save, matrici euler, inversione assi, `save_zero` |
 | `mouse_pointer.py` | controllo mouse "laser pointer": geometria monitor, backend uinput/pyautogui, tasti globali, `ScreenMapper` |
 | `quaternion.py` | quaternioni Hamilton (solo numpy): multiply, slerp, matrice, rotvec, euler |
-| `camera_tag.py` | `CameraSource` (Kinect v1 + AprilTag, da mouse_control) e `SyntheticCamera` |
+| `camera_tag.py` | `CameraSource` (Kinect v1 + AprilTag, da tag_mouse_control) e `SyntheticCamera` |
 | `imu_ble.py` | `ImuBle` (gyro via BlueZ/D-Bus, da bluetooth_test) e `SyntheticImu` |
 | `test_fusion.py` | test della matematica, **senza hardware** (solo numpy) |
 
@@ -163,7 +172,7 @@ cd test_preliminari/fusion_camera_gyro
 python3 fusion_camera_gyro.py --tag-size 0.065 --monitor 0 --rot180
 # opzionale: --address 18:FE:03:D9:D4:4B  (MAC dell'IMU gia' connessa)
 # opzionale: --tag-id 0   --index 0   --slerp 0.12   --no-preview
-# cursore al contrario? aggiungi --no-mirror  oppure  --invert-y
+# direzione al contrario? aggiungi --invert-x / --invert-y / --invert-z
 # niente cursore (solo lettura posa)? aggiungi --no-mouse
 ```
 
@@ -198,6 +207,6 @@ python3 test_fusion.py
 - Se durante i movimenti la fusione "combatte" (scatti quando arriva il frame camera), prova
   ad abbassare `--slerp`; se invece l'IMU risulta ruotata rispetto al tag, imposta
   `R_GYRO_TO_TAG` in `fusion.py`.
-- Il **controllo mouse** (mapping orientamento fuso -> cursore, metodo `mouse_control`) e' ora
+- Il **controllo mouse** (mapping orientamento fuso -> cursore, metodo `tag_mouse_control`) e' ora
   integrato in `mouse_pointer.py`: verificato **in sintetico** (`test_screen_mapper`), ma la
   prova con mouse reale va fatta sul NUC.

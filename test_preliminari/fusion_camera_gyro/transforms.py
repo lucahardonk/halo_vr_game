@@ -1,20 +1,19 @@
-"""Trasformazioni geometriche del controller, raccolte in UN SOLO file JSON editabile a mano.
+"""Trasformazioni geometriche del controller in UN SOLO file JSON editabile a mano.
 
-Un file solo (`transforms.json`) con tutte le trasformazioni, cosi' si tarano facilmente a mano:
+`transforms.json` contiene UNA sola trasformazione da tarare a mano:
 
-- **tag_imu (T4)** — rotazione di ALLINEAMENTO ASSI dal giroscopio (IMU) al tag. E' il knob
-  principale quando il cursore si muove sull'asse sbagliato o al contrario: ruota gli assi del
-  giroscopio finche' coincidono con quelli del tag. Solo rotazione.
-
-- **imu_centro_tag (T5)** — roto-traslazione dal frame IMU al CENTRO del tag (non il vertice):
-  una rotazione fine aggiuntiva + l'offset fisico di montaggio in metri. Applicata al
-  puntamento (inclina/sposta il "raggio" rispetto al tag).
+- **centro_tag_imu** — roto-traslazione dal CENTRO del tag all'IMU: la rotazione orienta
+  gli assi, la traslazione (metri) e' l'offset fisico di montaggio dell'IMU rispetto al
+  centro del tag. Il campo `inverti_assi_xyz` inverte singolarmente gli assi X, Y, Z
+  (equivalente permanente dei flag --invert-x/-y/-z).
 
 - **zero** — il riferimento catturato con INVIO (quaternione + posizione). Viene SOVRASCRITTO
-  a ogni INVIO; le altre trasformazioni, editate a mano, vengono conservate.
+  a ogni INVIO in automatico: NON va editato a mano. La trasformazione sopra viene conservata.
 
 Convenzione angoli: GRADI, ordine xyz con R = Rz @ Ry @ Rx (si applica prima X, poi Y, poi Z).
-Traslazioni in METRI. L'utente vede i NOMI (campi `_nome`/`_descrizione`); il codice usa i numeri.
+Traslazioni in METRI. L'inversione di un asse e' un ribaltamento di segno (specchio): per
+invertire X metti `inverti_assi_xyz: [true, false, false]`, per Y `[false, true, false]`,
+per Z `[false, false, true]` (combinabili).
 """
 import json
 import os
@@ -23,23 +22,17 @@ import numpy as np
 
 DEFAULT = {
     "_nota": ("Angoli in GRADI (xyz, R = Rz@Ry@Rx), traslazioni in METRI. "
-              "Modifica tag_imu/imu_centro_tag a mano; 'zero' e' sovrascritto a ogni INVIO. "
+              "Modifica SOLO 'centro_tag_imu' a mano; 'zero' e' sovrascritto a ogni INVIO. "
               "Le modifiche vengono rilette a ogni INVIO (non serve riavviare)."),
-    "tag_imu": {
-        "_nome": "T4 - Allineamento assi: giroscopio (IMU) -> tag",
-        "_descrizione": ("Rotazione che porta gli assi del giroscopio a coincidere con quelli "
-                         "del tag. Usa questo se il cursore si muove sull'asse sbagliato o al "
-                         "contrario (es. ruoti attorno a un asse e il cursore va in un altro)."),
-        "rotazione_gradi_xyz": [0.0, 0.0, 0.0],
-    },
-    "imu_centro_tag": {
-        "_nome": "T5 - Da IMU al centro del tag (roto-traslazione)",
+    "centro_tag_imu": {
+        "_nome": "Dal centro del tag all'IMU (roto-traslazione)",
         "_descrizione": ("Posa dell'IMU rispetto al CENTRO del tag (non il vertice): rotazione "
-                         "fine aggiuntiva applicata al puntamento + offset fisico di montaggio "
-                         "in metri. Usa la rotazione per inclinare il raggio, la traslazione per "
-                         "l'offset dell'IMU rispetto al centro del tag."),
+                         "per orientare/inclinare il raggio + offset fisico di montaggio in metri. "
+                         "Per invertire la direzione di un asse usa 'inverti_assi_xyz'."),
         "rotazione_gradi_xyz": [0.0, 0.0, 0.0],
         "traslazione_m_xyz": [0.0, 0.0, 0.0],
+        "_inverti": "true/false per invertire (specchiare) l'asse: [X, Y, Z]",
+        "inverti_assi_xyz": [False, False, False],
     },
     "zero": {
         "_nome": "Zero (riferimento) - sovrascritto a ogni INVIO",
@@ -72,15 +65,26 @@ def homogeneous(deg_xyz, trans_xyz):
     return T
 
 
-def r_gyro_to_tag(data):
-    """T4: rotazione 3x3 giroscopio -> tag."""
-    return euler_matrix(data["tag_imu"]["rotazione_gradi_xyz"])
+def _flip_matrix(invert_xyz):
+    """Matrice 3x3 diagonale di specchio: -1 sugli assi da invertire, +1 sugli altri."""
+    s = [-1.0 if bool(v) else 1.0 for v in invert_xyz]
+    return np.diag(s)
 
 
-def t_imu_centro_tag(data):
-    """T5: roto-traslazione 4x4 IMU -> centro del tag."""
-    d = data["imu_centro_tag"]
-    return homogeneous(d["rotazione_gradi_xyz"], d["traslazione_m_xyz"])
+def t_centro_tag_imu(data, invert_cli=(False, False, False)):
+    """Roto-traslazione 4x4 dal centro del tag all'IMU.
+
+    Compone: specchio assi (dal JSON `inverti_assi_xyz`, combinato con i flag CLI
+    `invert_cli`) @ rotazione euleriana, piu' la traslazione di montaggio (m).
+    L'inversione CLI e quella del JSON si combinano in XOR (entrambe attive = nessuna
+    inversione), cosi' i flag servono per provare e il JSON per fissare la scelta."""
+    d = data["centro_tag_imu"]
+    json_inv = d.get("inverti_assi_xyz", [False, False, False])
+    invert = [bool(a) ^ bool(b) for a, b in zip(json_inv, invert_cli)]
+    T = np.eye(4)
+    T[:3, :3] = _flip_matrix(invert) @ euler_matrix(d["rotazione_gradi_xyz"])
+    T[:3, 3] = [float(v) for v in d["traslazione_m_xyz"]]
+    return T
 
 
 # ----------------------------------------------------------------- IO file
