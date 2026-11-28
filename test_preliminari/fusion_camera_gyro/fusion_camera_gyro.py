@@ -29,6 +29,7 @@ import transforms as TF
 
 PREVIEW_WINDOW = "fusion_camera_gyro (INVIO = zero+centra, SPAZIO = pausa, r = riallinea IMU, q = esci)"
 TAG_LOST_HOLD_S = 0.3
+IMU_MIN_HZ = 5.0        # sotto questa frequenza gyro considero l'IMU non connessa
 
 
 def _pose_to_T(q, p):
@@ -658,7 +659,9 @@ def main():
                 if not orient["seeded"] or (bias_ok and not orient["seed_bias_ready"]):
                     fusion.seed_gyro_only(R_now @ state["T5"][:3, :3])
                     orient["seeded"], orient["seed_bias_ready"] = True, bias_ok
-                    print("[orient] IMU gyro-only riallineata al tag (R_tag @ R5).", flush=True)
+                    if fusion.gyro_count != orient.get("seed_count"):   # niente spam se l'IMU tace
+                        orient["seed_count"] = fusion.gyro_count
+                        print("[orient] IMU gyro-only riallineata al tag (R_tag @ R5).", flush=True)
                 orient["frames"] += 1
 
             if args.auto_zero and not zeroed and now - start > args.auto_zero:
@@ -701,7 +704,17 @@ def main():
             # ---- confronto orientamento TAG (camera) vs IMU (solo gyro) + gravita' ----
             dbg_pose = pose if pose is not None else (
                 last_pose if (last_pose is not None and now - last_seen < TAG_LOST_HOLD_S) else None)
-            R_imu_gyro = (None if snap.get("quaternion_gyro_only") is None
+            # Senza campioni gyro gli assi IMU misurati resterebbero CONGELATI (non integrano nulla)
+            # mentre il tag ruota: li nascondo, avviso, e forzo il riallineamento al tag cosi'
+            # appena tornano i dati ripartono sovrapposti al tag.
+            imu_live = snap["gyro_hz"] >= IMU_MIN_HZ
+            if not imu_live:
+                orient["seeded"] = False
+                if now - start > 1.5 and now - orient.get("t_warn", -1e9) > 2.0:
+                    orient["t_warn"] = now
+                    print(f"[IMU] NESSUN DATO GYRO ({snap['gyro_hz']:.0f} Hz): assi IMU nascosti. "
+                          f"Connetti l'Arduino dalla GUI Bluetooth.", flush=True)
+            R_imu_gyro = (None if (not imu_live or snap.get("quaternion_gyro_only") is None)
                           else Q.matrix(snap["quaternion_gyro_only"]))
             orient_dbg = None
             if dbg_pose is not None:
@@ -759,6 +772,12 @@ def main():
                     draw_axes_overlay(cv2, frame, dbg_pose, state["T5"], snap.get("acc_grav"),
                                       overlay_mtx, overlay_dist, args.tag_size,
                                       R_imu_gyro=R_imu_gyro, dbg=orient_dbg)
+                if not imu_live:
+                    h, w = frame.shape[:2]
+                    msg = f"IMU NON CONNESSA: gyro {snap['gyro_hz']:.0f} Hz - assi IMU nascosti"
+                    cv2.rectangle(frame, (0, h // 2 - 22), (w, h // 2 + 12), (0, 0, 160), -1)
+                    cv2.putText(frame, msg, (10, h // 2), cv2.FONT_HERSHEY_SIMPLEX, 0.6,
+                                (255, 255, 255), 2, cv2.LINE_AA)
                 cv2.imshow(PREVIEW_WINDOW, frame)
                 if cv2.getWindowProperty(PREVIEW_WINDOW, cv2.WND_PROP_VISIBLE) < 1:
                     break
