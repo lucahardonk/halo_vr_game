@@ -318,11 +318,53 @@ def test_axes_overlay():
     print("ok  overlay assi 3D (tag+IMU, traslazione T5, gravita', pose assente)")
 
 
+def test_calib_axes():
+    """Calibrazione assi: recupera montaggio IMU->tag, ritardo e scala da dati sintetici."""
+    import calib_axes as CA
+    import transforms as TF
+    rng = np.random.default_rng(0)
+    R_true = TF.euler_matrix([90, 0, 180]) @ TF.euler_matrix([3, -2, 4])   # montaggio storto
+    lag_true = 0.06                                   # la camera vede 60 ms dopo il gyro
+    w_tag = lambda t: np.array([2.0 * math.sin(1.3 * t), 1.6 * math.sin(0.9 * t + 1), 1.8 * math.cos(1.7 * t)])
+    gt = np.arange(0.0, 14.0, 0.01)                   # gyro 100 Hz
+    gw = np.array([R_true.T @ w_tag(t) for t in gt]) + rng.normal(scale=0.01, size=(len(gt), 3))
+    # orientamento vero del tag (frame tag) integrato finemente, poi campionato dalla camera
+    fine = np.arange(0.0, 14.0, 0.001)
+    Rs, R = [], np.eye(3)
+    for t in fine:
+        Rs.append(R)
+        R = R @ Q.matrix(Q.quat_from_rotvec(w_tag(t) * 0.001))
+    ct = np.arange(0.5, 13.5, 1 / 30.0)
+    cR = []
+    for t in ct:
+        Rt = Rs[int(round((t - lag_true) / 0.001))]
+        cR.append(Rt @ Q.matrix(Q.quat_from_rotvec(rng.normal(scale=np.radians(0.3), size=3))))
+    r = CA.calibrate(gt, gw, ct, cR, R5_current=np.eye(3))
+    _assert(r["ok"], f"calib fallita: {r}")
+    err = CA.rot_angle_deg(R_true.T @ r["R_est"])
+    _assert(err < 1.5, f"R stimata lontana {err:.2f} deg")
+    _assert(abs(r["lag_s"] - lag_true) < 0.011, f"lag {r['lag_s']}")
+    _assert(abs(r["scale"] - 1.0) < 0.05, f"scala {r['scale']}")
+    P_exp = TF.euler_matrix([90, 0, 180])
+    _assert(np.allclose(r["R_perm"], P_exp), f"permutazione {r['R_perm']}")
+    _assert(r["err_vs_current_deg"] > 90, "doveva risultare NON allineato all'identita'")
+    _assert(any("NON ALLINEATO" in ln for ln in CA.report_lines(r)), "report senza verdetto")
+    # salvataggio su file + rilettura
+    import tempfile, os
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "t.json")
+        TF.load(path)
+        TF.save_rotation(path, r["R_perm"])
+        T5 = TF.t_centro_tag_imu(TF.load(path))
+        _assert(np.allclose(T5[:3, :3], P_exp, atol=1e-6), "matrice salvata non riletta")
+    print(f"ok  calibrazione assi (err {err:.2f} deg, lag {r['lag_s']*1000:.0f} ms, scala {r['scale']:.3f})")
+
+
 def main():
     tests = [test_matrix_roundtrip, test_rotvec_and_multiply, test_slerp_endpoints_and_mid,
              test_predict_integrates_gyro, test_zero_relative_output, test_stale_gap_resets,
              test_fused_pose, test_screen_mapper, test_btn_state, test_transforms_module,
-             test_axes_overlay]
+             test_axes_overlay, test_calib_axes]
     failed = 0
     for t in tests:
         try:

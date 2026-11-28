@@ -159,6 +159,32 @@ Contiene **una sola** trasformazione da tarare (`centro_tag_imu`) più lo `zero`
 
 Angoli in **gradi**, ordine **xyz** con `R = Rz @ Ry @ Rx`; traslazioni in **metri**.
 
+### Calibrazione AUTOMATICA degli assi (tasto `c`) — consigliata
+
+La camera (30 Hz) da' l'orientamento assoluto del tag; tra un frame e l'altro lo interpola il
+gyro (~100 Hz). Perche' l'interpolazione sia giusta il gyro, che misura nel frame dell'IMU, va
+ruotato nel frame del tag con la rotazione di `centro_tag_imu` (R5). **La fusione ora usa R5**
+(prima usava sempre l'identita': interpolazione giusta solo se gli assi IMU == assi tag).
+
+Per misurare R5 invece di indovinarla:
+
+1. avvia il programma con IMU connessa, aspetta `bias ok` (scheda ferma);
+2. premi **`c`**: per 15 s (`--calib-secs`) ruota il tag avanti e indietro attorno a **tutti e 3
+   gli assi**, tenendolo inquadrato (banda arancione con il conto alla rovescia);
+3. a fine calibrazione il terminale stampa (righe `[calib]`): matrice stimata IMU -> tag,
+   montaggio nominale piu' vicino (es. `tag Y = +IMU Z`), **differenza dalla matrice attuale**
+   (`ALLINEATO` < 5 deg), ritardo camera vs gyro in ms, scala gyro (~1.00 = rad/s corretti),
+   eccitazione dei 3 assi e coerenza dei dati;
+4. premi **`s`** per salvarla in `transforms.json` (`matrice_rotazione_3x3`, azzera gli
+   `inverti_assi`), la fusione si aggiorna subito; poi **INVIO** per rifissare lo zero;
+5. ripeti `c`: ora deve dire `ALLINEATO`.
+
+Come funziona: IMU e tag sono rigidi, quindi in ogni finestra di 3 frame la rotazione vista dalla
+camera (frame tag) e quella integrata dal gyro (frame IMU) differiscono solo per R5; R5 si
+ricava ai minimi quadrati (Kabsch/SVD), il ritardo e' quello che rende le coppie piu' coerenti.
+Prova senza hardware con un montaggio simulato storto:
+`python3 fusion_camera_gyro.py --demo --demo-mount 90 0 180 --auto-calib 2`.
+
 ### Allineare gli assi dell'IMU al tag: matrice SO(3)
 
 Quando l'orientamento di montaggio dell'IMU e' **arbitrario** (non lo conosci, oppure poi lo

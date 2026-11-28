@@ -17,6 +17,7 @@ IMU e AprilTag sono considerati SOLIDALI (stesso corpo rigido): per questo test 
 del gyro coincide con il frame del tag (R_GYRO_TO_TAG = identita'). Se in futuro l'IMU
 fosse montata ruotata rispetto al tag, basta impostare qui la matrice costante.
 """
+import collections
 import threading
 import time
 
@@ -52,6 +53,7 @@ class GyroCameraFusion:
         # e poi segue solo il giroscopio: se l'allineamento T5 e' giusto resta sovrapposto alla
         # terna IMU prevista dal tag (a parte una lenta deriva).
         self.q_gyro_only = None
+        self.gyro_log = collections.deque(maxlen=6000)   # (t, w_imu rad/s bias tolto) per calib assi
         self.omega_imu = None    # velocita' angolare (rad/s, frame IMU, bias tolto), media mobile
 
         self.q = None             # orientamento fuso corrente (corpo->mondo/camera)
@@ -118,6 +120,7 @@ class GyroCameraFusion:
             omega = omega - self.bias
             w_imu = self.R_gyro_to_tag.T @ omega      # di nuovo nel frame IMU (debug assi)
             self.omega_imu = w_imu if self.omega_imu is None else 0.7 * self.omega_imu + 0.3 * w_imu
+            self.gyro_log.append((now, w_imu.copy()))
 
             if self.t_gyro is None:
                 self.t_gyro = now
@@ -156,6 +159,11 @@ class GyroCameraFusion:
         """Aggiorna a runtime la matrice T4 (allineamento assi gyro->tag) da transforms.json."""
         with self.lock:
             self.R_gyro_to_tag = np.asarray(R, dtype=float)
+
+    def gyro_history(self, t_from):
+        """Campioni gyro (t, w_imu) con t >= t_from: per la calibrazione assi."""
+        with self.lock:
+            return [(t, w.copy()) for t, w in self.gyro_log if t >= t_from]
 
     def seed_gyro_only(self, R_cam_imu):
         """DEBUG assi: (ri)allinea l'orientamento gyro-only alla matrice IMU->camera data

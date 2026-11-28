@@ -137,6 +137,30 @@ def t_centro_tag_imu(data, invert_cli=(False, False, False)):
     return T
 
 
+def rotation_only(data):
+    """Sola rotazione SO(3) di centro_tag_imu (senza specchi inverti_assi): IMU -> tag."""
+    d = data["centro_tag_imu"]
+    m4 = d.get("matrice_rototrasl_4x4")
+    if m4 is not None:
+        return nearest_rotation(np.array(m4, dtype=float).reshape(4, 4)[:3, :3])
+    return rotation_from(d)
+
+
+def save_rotation(path, R):
+    """Salva R (IMU -> tag) come matrice_rotazione_3x3, azzerando specchi e 4x4 che la
+    sovrascriverebbero. Traslazione e zero restano invariati."""
+    data = load(path)
+    d = data["centro_tag_imu"]
+    d["matrice_rotazione_3x3"] = [[round(float(v), 6) for v in row] for row in np.asarray(R, float)]
+    d["inverti_assi_xyz"] = [False, False, False]
+    m4 = d.get("matrice_rototrasl_4x4")
+    if m4 is not None:                       # tieni la traslazione della 4x4 nel campo dedicato
+        d["traslazione_m_xyz"] = [float(v) for v in np.array(m4, float).reshape(4, 4)[:3, 3]]
+        d["matrice_rototrasl_4x4"] = None
+    save(path, data)
+    return data
+
+
 # ----------------------------------------------------------------- IO file
 def _merge(base, loaded):
     """Deep-merge di 'loaded' su una copia di 'base' (tiene i default per le chiavi mancanti)."""

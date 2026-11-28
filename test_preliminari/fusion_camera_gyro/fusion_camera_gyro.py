@@ -26,8 +26,9 @@ import quaternion as Q
 from fusion import GyroCameraFusion
 import mouse_pointer as MP
 import transforms as TF
+import calib_axes as CA
 
-PREVIEW_WINDOW = "fusion_camera_gyro (INVIO = zero+centra, SPAZIO = pausa, r = riallinea IMU, q = esci)"
+PREVIEW_WINDOW = "fusion_camera_gyro (INVIO = zero, SPAZIO = pausa, r = riallinea IMU, c = calibra assi, s = salva, q = esci)"
 TAG_LOST_HOLD_S = 0.3
 IMU_MIN_HZ = 5.0        # sotto questa frequenza gyro considero l'IMU non connessa
 
@@ -416,6 +417,36 @@ def _draw_image_axes(cv2, frame, pose, R_tag, T5, acc_grav, cam_mtx, dist, R_imu
                 _txt(cv2, frame, "g", (e_px[0] + 4, e_px[1] + 4), _GRAV_BGR, 0.6)
 
 
+def _with_rot(T, R):
+    T = np.array(T, dtype=float)
+    T[:3, :3] = R
+    return T
+
+
+def _draw_calib_banner(cv2, frame, orient, now):
+    """Banda in alto: avanzamento calibrazione o esito dell'ultima."""
+    w = frame.shape[1]
+    if orient["calib_until"] is not None:
+        left = max(0.0, orient["calib_until"] - now)
+        msg = (f"CALIBRAZIONE ASSI: ruota il tag su X, Y e Z ... {left:4.1f}s"
+               f"  (pose {len(orient['calib_cam'])})")
+        col = (0, 120, 200)
+    elif orient["calib_res"] is not None:
+        r = orient["calib_res"]
+        if not r.get("ok"):
+            msg, col = f"CALIB FALLITA: {r.get('motivo')}", (0, 0, 170)
+        else:
+            e = r.get("err_vs_current_deg", float("nan"))
+            ok = e < 5 and r["excitation"] > 0.25
+            msg = (f"CALIB: scarto da transforms.json {e:.1f} deg | RMS {r['rms_deg']:.1f} | "
+                   f"lag {r['lag_s'] * 1000:+.0f} ms | " + ("ALLINEATO" if ok else "premi s per salvare"))
+            col = (0, 140, 0) if ok else (0, 90, 200)
+    else:
+        return
+    cv2.rectangle(frame, (0, 52), (w, 78), col, -1)
+    cv2.putText(frame, msg[:95], (8, 70), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
+
+
 def status_lines(snap):
     if not snap["has_pose"]:
         return ["In attesa della prima posa AprilTag..."]
@@ -478,6 +509,12 @@ def parse_args():
                    help="non disegnare le terne 3D (tag + IMU previsto) e la gravita' sullo stream")
     p.add_argument("--no-debug-orient", action="store_true",
                    help="NON stampare a terminale il confronto orientamento tag vs IMU (RPY, delta, gravita')")
+    p.add_argument("--calib-secs", type=float, default=15.0,
+                   help="durata della calibrazione assi (tasto c): ruota il tag su TUTTI e 3 gli assi")
+    p.add_argument("--auto-calib", type=float, default=0.0,
+                   help="avvia la calibrazione assi automaticamente dopo N secondi (test non interattivi)")
+    p.add_argument("--demo-mount", type=float, nargs=3, default=None, metavar=("RX", "RY", "RZ"),
+                   help="solo --demo: simula IMU montata ruotata di questi gradi (xyz) rispetto al tag")
     p.add_argument("--debug-every", type=int, default=3,
                    help="stampa il debug orientamento ogni N frame camera con tag (1 = ogni frame; default 3)")
     p.add_argument("--smooth", type=float, default=0.5,
@@ -498,7 +535,8 @@ def build_sources(args, fusion):
         from imu_ble import SyntheticImu
         truth = make_truth()
         cam = SyntheticCamera(truth)
-        imu = SyntheticImu(truth, fusion.predict)
+        R_mount = None if args.demo_mount is None else TF.euler_matrix(args.demo_mount)
+        imu = SyntheticImu(truth, fusion.predict, R_mount=R_mount)
         return cam, imu, "DEMO sintetica (nessuna Kinect, nessun BLE)"
     from camera_tag import CameraSource
     from imu_ble import ImuBle
@@ -532,6 +570,20 @@ def main():
           f"{d['traslazione_m_xyz']} m / inverti(JSON)={d.get('inverti_assi_xyz')} + CLI={list(invert_cli)}")
 
     fusion = GyroCameraFusion(slerp_gain=args.slerp)
+
+    def apply_r5_to_fusion():
+        """Il gyro misura nel frame IMU, ma la fusione integra l'orientamento del TAG: va ruotato
+        con R5 (IMU -> tag) di transforms.json. Prima la fusione usava SEMPRE l'identita', quindi
+        l'interpolazione fra i frame camera era giusta solo se gli assi IMU == assi tag."""
+        R5 = state["T5"][:3, :3]
+        if np.linalg.det(R5) < 0:
+            print("[transforms] ATTENZIONE: inverti_assi rende R5 uno SPECCHIO (det=-1). Per il gyro uso "
+                  "la sola rotazione; un montaggio rigido va descritto con matrice_rotazione_3x3.", flush=True)
+            R5 = TF.rotation_only(TF.load(tf_path))
+        fusion.set_r_gyro_to_tag(R5)
+        print("[transforms]   gyro -> tag (usata dalla fusione): " +
+              " ".join("[" + " ".join(f"{v:+.2f}" for v in row) + "]" for row in R5), flush=True)
+    apply_r5_to_fusion()
 
     try:
         cam, imu, info = build_sources(args, fusion)
@@ -598,7 +650,8 @@ def main():
     dbg_prev_pos, dbg_prev_t, dbg_cam_vel = None, None, None   # --debug-axes: velocita' tag (frame camera)
     # debug orientamento tag vs IMU (gyro-only)
     orient = {"seeded": False, "seed_bias_ready": False, "R_prev": None, "t_prev": None,
-              "w_tag": None, "frames": 0}
+              "w_tag": None, "frames": 0,
+              "calib_t0": None, "calib_until": None, "calib_cam": [], "calib_res": None}
     start = time.monotonic()
     zeroed = False
     active = False          # cursore attivo (True dopo INVIO; SPAZIO alterna pausa)
@@ -611,6 +664,7 @@ def main():
         # rileggi il file: l'utente puo' aver editato centro_tag_imu a mano -> applica al volo
         data = TF.load(tf_path)
         state["T5"] = TF.t_centro_tag_imu(data, invert_cli)
+        apply_r5_to_fusion()
         orient["seeded"] = False          # riallinea l'IMU gyro-only al tag con la T5 nuova
 
         if not fusion.set_zero():
@@ -630,6 +684,41 @@ def main():
                 print(f"ZERO salvato in {tf_path} (sovrascritto); trasformazioni ricaricate.", flush=True)
         print("ZERO fissato: orientamento azzerato e cursore centrato sul monitor.", flush=True)
         return True
+    def start_calib():
+        orient.update(calib_t0=time.monotonic(), calib_cam=[], calib_res=None)
+        orient["calib_until"] = orient["calib_t0"] + args.calib_secs
+        print(f"[calib] AVVIATA per {args.calib_secs:.0f}s: ruota il tag (con l'IMU) avanti e indietro "
+              f"attorno a TUTTI e 3 gli assi, tenendolo inquadrato.", flush=True)
+
+    def finish_calib():
+        t0 = orient["calib_t0"]
+        orient["calib_until"] = None
+        hist = fusion.gyro_history(t0 - 0.5)
+        cam_s = orient["calib_cam"]
+        res = CA.calibrate([h[0] for h in hist], [h[1] for h in hist],
+                           [c[0] for c in cam_s], [c[1] for c in cam_s],
+                           R5_current=state["T5"][:3, :3])
+        orient["calib_res"] = res
+        for ln in CA.report_lines(res):
+            print(ln, flush=True)
+
+    def save_calib():
+        res = orient["calib_res"]
+        if not res or not res.get("ok"):
+            print("[calib] niente da salvare: premi 'c' e completa una calibrazione valida.", flush=True)
+            return
+        R, kind = CA.matrix_to_save(res)
+        if args.demo:
+            print(f"[calib] (--demo) NON salvo su file; matrice {kind}:\n{np.round(R, 3)}", flush=True)
+        else:
+            TF.save_rotation(tf_path, R)
+            print(f"[calib] matrice {kind} SALVATA in {tf_path} (matrice_rotazione_3x3).", flush=True)
+        state["T5"] = TF.t_centro_tag_imu(TF.load(tf_path), invert_cli) if not args.demo else \
+            _with_rot(state["T5"], R)
+        apply_r5_to_fusion()
+        orient["seeded"] = False
+        print("[calib] fusione aggiornata. Premi INVIO per rifissare lo zero col nuovo allineamento.", flush=True)
+
     try:
         while True:
             now = time.monotonic()
@@ -653,6 +742,8 @@ def main():
                     w = _log_so3(orient["R_prev"].T @ R_now) / (t_cam - orient["t_prev"])
                     orient["w_tag"] = w if orient["w_tag"] is None else 0.5 * orient["w_tag"] + 0.5 * w
                 orient["R_prev"], orient["t_prev"] = R_now, t_cam
+                if orient["calib_until"] is not None:            # calibrazione in corso
+                    orient["calib_cam"].append((t_cam, R_now.copy()))
                 # (ri)semina l'IMU gyro-only sul tag: al primo aggancio, quando il bias diventa
                 # pronto, dopo INVIO o col tasto 'r'
                 bias_ok = fusion.bias_ready
@@ -679,6 +770,10 @@ def main():
                     keys.put("space")
                 elif k == ord("r"):              # riallinea l'IMU gyro-only al tag (azzera la deriva)
                     orient["seeded"] = False
+                elif k == ord("c"):
+                    keys.put("calib")
+                elif k == ord("s"):
+                    keys.put("save_calib")
                 elif k in (ord("q"), 27):
                     break
             while not keys.empty():
@@ -690,6 +785,16 @@ def main():
                 elif key == "space":
                     active = not active
                     print(f"[mouse] {'ATTIVO' if active else 'IN PAUSA'}", flush=True)
+                elif key == "calib":
+                    start_calib()
+                elif key == "save_calib":
+                    save_calib()
+
+            if args.auto_calib and orient["calib_t0"] is None and orient["calib_res"] is None \
+                    and now - start > args.auto_calib:
+                start_calib()
+            if orient["calib_until"] is not None and now >= orient["calib_until"]:
+                finish_calib()
 
             # ---- muovi il cursore dall'orientamento FUSO (alta frequenza tra i frame camera) ----
             if mouse_enabled and active and mapper is not None:
@@ -772,6 +877,7 @@ def main():
                     draw_axes_overlay(cv2, frame, dbg_pose, state["T5"], snap.get("acc_grav"),
                                       overlay_mtx, overlay_dist, args.tag_size,
                                       R_imu_gyro=R_imu_gyro, dbg=orient_dbg)
+                _draw_calib_banner(cv2, frame, orient, now)
                 if not imu_live:
                     h, w = frame.shape[:2]
                     msg = f"IMU NON CONNESSA: gyro {snap['gyro_hz']:.0f} Hz - assi IMU nascosti"

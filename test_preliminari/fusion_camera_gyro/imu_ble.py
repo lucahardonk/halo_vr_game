@@ -217,7 +217,7 @@ class SyntheticImu:
     name = "sintetica (nessun BLE)"
 
     def __init__(self, truth, callback, rate=150.0, bias_deg=(1.1, -0.7, 0.45),
-                 noise_deg=0.15, clock=time.monotonic, rng=None):
+                 noise_deg=0.15, clock=time.monotonic, rng=None, R_mount=None):
         self.truth = truth
         self.callback = callback
         self.period = 1.0 / rate
@@ -225,6 +225,8 @@ class SyntheticImu:
         self.noise = math.radians(noise_deg)
         self.clock = clock
         self.rng = rng or np.random.default_rng(2)
+        # R_mount = rotazione IMU -> tag del montaggio simulato (None = assi coincidenti)
+        self.R_mount = None if R_mount is None else np.asarray(R_mount, float)
         self._stop = threading.Event()
         self._thread = None
 
@@ -247,6 +249,8 @@ class SyntheticImu:
             q0 = Q.unit(q0); q1 = Q.unit(q1)
             qdot = (np.asarray(q1, float) - np.asarray(q0, float)) / (2 * h)
             omega = 2.0 * Q.multiply(Q.conjugate(Q.unit(self.truth(now)[1])), qdot)[1:]
+            if self.R_mount is not None:           # gyro misura nel SUO frame: w_imu = R^T w_tag
+                omega = self.R_mount.T @ omega
             measured = omega + self.bias + self.rng.normal(scale=self.noise, size=3)
             values = (0, 0.0, 0.0, 9.80665, *np.degrees(measured), 0.0, 0.0, 0.0)
             self.callback(np.radians(np.array(values[4:7])), now, values)
