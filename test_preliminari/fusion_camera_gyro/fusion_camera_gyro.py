@@ -8,8 +8,8 @@ camera la deriva del gyro viene ritirata con uno slerp dolce verso la posa assol
 INVIO  = cattura lo ZERO (posizione + orientamento correnti): da li' l'uscita e' relativa.
 q / ESC / Ctrl+C = esci.   (in modalita' --demo tutto e' sintetico, nessun hardware)
 
-    python3 fusion_camera_gyro.py --tag-size 0.05            # Kinect + IMU reali
-    python3 fusion_camera_gyro.py --tag-size 0.05 --address 18:FE:03:D9:D4:4B
+    python3 fusion_camera_gyro.py --tag-size 0.065            # Kinect + IMU reali
+    python3 fusion_camera_gyro.py --tag-size 0.065 --address 18:FE:03:D9:D4:4B
     python3 fusion_camera_gyro.py --demo --no-preview --duration 6   # prova senza hardware
 """
 import argparse
@@ -434,7 +434,7 @@ def status_lines(snap):
 # ----------------------------------------------------------------- main
 def parse_args():
     p = argparse.ArgumentParser(description="Fusione AprilTag + gyro IMU (slerp) per l'orientamento")
-    p.add_argument("--tag-size", type=float, default=0.05, help="lato del quadrato nero del tag (m)")
+    p.add_argument("--tag-size", type=float, default=0.065, help="lato del quadrato nero del tag (m)")
     p.add_argument("--tag-id", type=int, default=None, help="usa solo questo ID tag")
     p.add_argument("--index", type=int, default=0, help="indice device Kinect")
     p.add_argument("--address", help="MAC IMU_BTN gia' connessa dalla GUI Ubuntu")
