@@ -194,6 +194,7 @@ class GyroCameraFusion:
             cam_age = None if self.t_cam is None else max(0.0, now - self.t_cam)
             btn_str = "".join("1" if self.btn & (1 << i) else "0" for i in range(NUM_BUTTONS))
             acc = None if self.acc is None else self.acc.tolist()
+            acc_grav = None if self.acc_grav is None else self.acc_grav.tolist()
             acc_dyn = (None if self.acc is None or self.acc_grav is None
                        else (self.acc - self.acc_grav).tolist())
             return dict(
@@ -208,6 +209,7 @@ class GyroCameraFusion:
                 rpy_rel=rpy_rel,
                 position_rel=p_rel,
                 acc=acc,
+                acc_grav=acc_grav,
                 acc_dyn=acc_dyn,
                 cam_age=cam_age,
                 gyro_hz=self._rate(self._gyro_stamps, now),

@@ -241,10 +241,82 @@ def test_transforms_module():
     print("ok  transforms (euler, centro_tag_imu, inversione XOR, load/save, save_zero conserva)")
 
 
+class _Cv2Stub:
+    """Finto cv2 per testare la geometria dell'overlay senza OpenCV installato.
+    Implementa projectPoints (pinhole, zero distorsione) e registra le primitive di disegno."""
+    FONT_HERSHEY_SIMPLEX = 0
+    LINE_AA = 16
+
+    def __init__(self):
+        self.arrows = []   # (p0, p1, color)
+        self.texts = []    # (testo, pos, color)
+
+    def projectPoints(self, obj, rvec, tvec, mtx, dist):
+        p = np.asarray(obj, dtype=float).reshape(3)
+        fx, fy, cx, cy = mtx[0, 0], mtx[1, 1], mtx[0, 2], mtx[1, 2]
+        u = fx * p[0] / p[2] + cx
+        v = fy * p[1] / p[2] + cy
+        return np.array([[[u, v]]], dtype=float), None
+
+    def arrowedLine(self, img, p0, p1, color, thick, *a, **k):
+        self.arrows.append((tuple(p0), tuple(p1), tuple(color)))
+
+    def putText(self, img, text, pos, *a, **k):
+        self.texts.append((text, tuple(pos), a[2] if len(a) > 2 else None))
+
+    def circle(self, *a, **k):
+        pass
+
+
+def test_axes_overlay():
+    import fusion_camera_gyro as FG
+    import transforms as TF
+    mtx = np.array([[525.0, 0, 319.5], [0, 525.0, 239.5], [0, 0, 1.0]])
+    dist = np.zeros(5)
+    frame = np.zeros((480, 640, 3), dtype=np.uint8)
+    # tag frontale a 0.5 m davanti alla camera, orientamento identita'
+    pose = dict(R=np.eye(3), position=[0.0, 0.0, 0.5])
+
+    # (1) pose None -> nessun disegno
+    cv = _Cv2Stub()
+    FG.draw_axes_overlay(cv, frame, None, np.eye(4), None, mtx, dist, 0.065)
+    _assert(not cv.arrows and not cv.texts, "overlay disegna con pose None")
+
+    # (2) T5 identita' -> origine IMU coincide con origine tag (stesso pixel)
+    cv = _Cv2Stub()
+    FG.draw_axes_overlay(cv, frame, pose, np.eye(4), None, mtx, dist, 0.065)
+    etichette = [t[0] for t in cv.texts]
+    _assert(any(l.startswith("Tag") for l in etichette), "mancano etichette Tag")
+    _assert(any(l.startswith("IMU") for l in etichette), "mancano etichette IMU")
+    # origini: il tag frontale proietta l'origine al centro ottico (319.5,239.5)
+    o_tag = cv.arrows[0][0]
+    _assert(abs(o_tag[0] - 319) <= 1 and abs(o_tag[1] - 239) <= 1, f"origine tag inattesa {o_tag}")
+
+    # (3) T5 con traslazione +0.1 m lungo X del tag -> origine IMU spostata a destra (u maggiore)
+    T5 = np.eye(4); T5[0, 3] = 0.1
+    cv = _Cv2Stub()
+    FG.draw_axes_overlay(cv, frame, pose, T5, None, mtx, dist, 0.065)
+    # Ogni asse disegna 2 frecce (bordo nero + colore): il tag produce le prime 6 frecce
+    # (3 assi x 2), quindi la prima freccia IMU - e la sua origine - e' all'indice 6.
+    # Confrontiamo la u dell'origine IMU con quella del tag.
+    o_imu = cv.arrows[6][0]
+    _assert(o_imu[0] > o_tag[0] + 20, f"origine IMU non spostata a destra: tag={o_tag} imu={o_imu}")
+
+    # (4) gravita': con acc_grav presente c'e' una freccia gialla (0,255,255); senza, nessuna
+    cv = _Cv2Stub()
+    FG.draw_axes_overlay(cv, frame, pose, np.eye(4), [0.0, 0.0, 9.81], mtx, dist, 0.065)
+    _assert(any(c == (0, 255, 255) for (_, _, c) in cv.arrows), "manca la freccia gravita'")
+    cv = _Cv2Stub()
+    FG.draw_axes_overlay(cv, frame, pose, np.eye(4), None, mtx, dist, 0.065)
+    _assert(not any(c == (0, 255, 255) for (_, _, c) in cv.arrows), "freccia gravita' senza dati")
+    print("ok  overlay assi 3D (tag+IMU, traslazione T5, gravita', pose assente)")
+
+
 def main():
     tests = [test_matrix_roundtrip, test_rotvec_and_multiply, test_slerp_endpoints_and_mid,
              test_predict_integrates_gyro, test_zero_relative_output, test_stale_gap_resets,
-             test_fused_pose, test_screen_mapper, test_btn_state, test_transforms_module]
+             test_fused_pose, test_screen_mapper, test_btn_state, test_transforms_module,
+             test_axes_overlay]
     failed = 0
     for t in tests:
         try:

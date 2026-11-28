@@ -118,6 +118,87 @@ def draw_preview(cv2, frame, corners, ids, lines):
         cv2.putText(frame, text, (10, y), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 1, cv2.LINE_AA)
 
 
+# --------------------------------------------- overlay assi 3D (tag + IMU previsto)
+# Colori per asse (BGR), convenzione classica: X rosso, Y verde, Z blu.
+_AXIS_BGR = ((0, 0, 255), (0, 255, 0), (255, 0, 0))
+_AXIS_NAME = ("X", "Y", "Z")
+
+
+def _project_cam_point(cv2, p_cam, cam_mtx, dist):
+    """Proietta un punto 3D del frame camera in pixel. None se dietro la camera (z<=0)."""
+    p = np.asarray(p_cam, dtype=np.float64).reshape(3)
+    if not np.all(np.isfinite(p)) or p[2] <= 1e-4:
+        return None
+    img, _ = cv2.projectPoints(p.reshape(1, 1, 3), np.zeros(3), np.zeros(3), cam_mtx, dist)
+    u, v = img.reshape(2)
+    if not (np.isfinite(u) and np.isfinite(v)):
+        return None
+    return (int(round(u)), int(round(v)))
+
+
+def _draw_axes_frame(cv2, frame, T_cam, cam_mtx, dist, length, tag_prefix, thickness):
+    """Disegna una terna 3D (3 frecce X/Y/Z) di un frame dato T_cam (frame->camera, 4x4).
+    'tag_prefix' precede l'etichetta dell'asse (es. 'Tag', 'IMU'). Ritorna il pixel origine."""
+    origin = T_cam[:3, 3]
+    o_px = _project_cam_point(cv2, origin, cam_mtx, dist)
+    if o_px is None:
+        return None
+    for k in range(3):
+        end = origin + T_cam[:3, k] * length
+        e_px = _project_cam_point(cv2, end, cam_mtx, dist)
+        if e_px is None:
+            continue
+        color = _AXIS_BGR[k]
+        cv2.arrowedLine(frame, o_px, e_px, (0, 0, 0), thickness + 2, cv2.LINE_AA, tipLength=0.2)
+        cv2.arrowedLine(frame, o_px, e_px, color, thickness, cv2.LINE_AA, tipLength=0.2)
+        lbl = f"{tag_prefix}{_AXIS_NAME[k]}"
+        cv2.putText(frame, lbl, (e_px[0] + 3, e_px[1] - 3),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 3, cv2.LINE_AA)
+        cv2.putText(frame, lbl, (e_px[0] + 3, e_px[1] - 3),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.45, color, 1, cv2.LINE_AA)
+    cv2.circle(frame, o_px, 4, (255, 255, 255), -1, cv2.LINE_AA)
+    return o_px
+
+
+def draw_axes_overlay(cv2, frame, pose, T5, acc_grav, cam_mtx, dist, tag_size):
+    """Overlay diagnostico 3D sullo stream:
+      - terna del TAG rilevato (linee piene, piu' spesse): com'e' davvero visto dalla camera;
+      - terna dell'IMU PREVISTA dalla rototraslazione centro_tag_imu (T5), ovvero DOVE pensiamo
+        sia orientata/posizionata la scheda rispetto al tag (NON una posa IMU misurata);
+      - freccia della GRAVITA' stimata dall'accelerometro (media mobile), dall'origine IMU.
+    Disegna solo cio' che e' davanti alla camera e con dati validi."""
+    if pose is None:
+        return
+    R = np.asarray(pose["R"], dtype=np.float64)
+    p = np.asarray(pose["position"], dtype=np.float64)
+    T1 = np.eye(4)            # tag -> camera (dal rilevamento AprilTag)
+    T1[:3, :3] = R
+    T1[:3, 3] = p
+    L = max(tag_size, 1e-3)
+    # TAG: terna piena
+    _draw_axes_frame(cv2, frame, T1, cam_mtx, dist, L, "Tag ", 3)
+    # IMU previsto: T_cam_imu = T1 @ T5  (T5: imu -> centro_tag)
+    T_cam_imu = T1 @ np.asarray(T5, dtype=np.float64)
+    o_imu = _draw_axes_frame(cv2, frame, T_cam_imu, cam_mtx, dist, L * 0.8, "IMU ", 2)
+    # GRAVITA': dall'accelerometro a riposo (la misura punta verso l'ALTO, cioe' -g); la gravita'
+    # vera e' nel verso opposto. Disegno la freccia nel verso della gravita' (verso il basso).
+    if o_imu is not None and acc_grav is not None:
+        g = np.asarray(acc_grav, dtype=np.float64)       # frame IMU, m/s^2 (reazione, verso l'alto)
+        n = np.linalg.norm(g)
+        if np.isfinite(n) and n > 1e-3:
+            g_dir_imu = -g / n                            # verso gravita' (basso) nel frame IMU
+            g_dir_cam = T_cam_imu[:3, :3] @ g_dir_imu     # nel frame camera
+            end = T_cam_imu[:3, 3] + g_dir_cam * (L * 1.1)
+            e_px = _project_cam_point(cv2, end, cam_mtx, dist)
+            if e_px is not None:
+                cv2.arrowedLine(frame, o_imu, e_px, (0, 0, 0), 5, cv2.LINE_AA, tipLength=0.25)
+                cv2.arrowedLine(frame, o_imu, e_px, (0, 255, 255), 3, cv2.LINE_AA, tipLength=0.25)
+                cv2.putText(frame, "g", (e_px[0] + 4, e_px[1] + 4),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 3, cv2.LINE_AA)
+                cv2.putText(frame, "g", (e_px[0] + 4, e_px[1] + 4),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1, cv2.LINE_AA)
+
+
 def status_lines(snap):
     if not snap["has_pose"]:
         return ["In attesa della prima posa AprilTag..."]
@@ -176,6 +257,8 @@ def parse_args():
     p.add_argument("--debug-axes", action="store_true",
                    help="stampa il confronto fra direzione di spostamento del tag (camera) e "
                         "accelerazione dell'IMU, per capire se gli assi combaciano")
+    p.add_argument("--no-overlay", action="store_true",
+                   help="non disegnare le terne 3D (tag + IMU previsto) e la gravita' sullo stream")
     p.add_argument("--smooth", type=float, default=0.5,
                    help="smoothing cursore 0..1 (0=nessuno, alto=piu' liscio ma piu' lag; default 0.5)")
     args = p.parse_args()
@@ -233,6 +316,16 @@ def main():
     except RuntimeError as exc:
         print(f"ERRORE: {exc}", file=sys.stderr)
         return 1
+
+    # intrinseci camera per l'overlay 3D (dal rilevatore reale; fallback ai valori Kinect datasheet)
+    import camera_tag as _CT
+    _est = getattr(cam, "_est", None)
+    overlay_mtx = getattr(_est, "cam_mtx", None)
+    if overlay_mtx is None:
+        overlay_mtx = _CT._camera_matrix()
+    overlay_dist = getattr(_est, "dist", None)
+    if overlay_dist is None:
+        overlay_dist = np.zeros(5)
 
     # ---- controllo mouse (disattivato in --demo: niente furto del cursore nei test) ----
     mouse_enabled = not args.no_mouse and not args.demo
@@ -405,6 +498,12 @@ def main():
                 if frame is None:
                     frame = np.zeros((480, 640, 3), dtype=np.uint8)
                 draw_preview(cv2, frame, corners, ids, status_lines(snap))
+                if not args.no_overlay:
+                    # posa per l'overlay: quella del frame corrente, o l'ultima se fresca
+                    op = pose if pose is not None else (
+                        last_pose if (last_pose is not None and now - last_seen < TAG_LOST_HOLD_S) else None)
+                    draw_axes_overlay(cv2, frame, op, state["T5"], snap.get("acc_grav"),
+                                      overlay_mtx, overlay_dist, args.tag_size)
                 cv2.imshow(PREVIEW_WINDOW, frame)
                 if cv2.getWindowProperty(PREVIEW_WINDOW, cv2.WND_PROP_VISIBLE) < 1:
                     break
