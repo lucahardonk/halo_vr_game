@@ -110,9 +110,46 @@ def test_stale_gap_resets():
     print("ok  vuoto temporale > STALE non viene integrato")
 
 
+def test_fused_pose():
+    """fused_pose() ritorna None senza posa, poi (q, p_cam) coerenti con l'ultima correzione."""
+    f = GyroCameraFusion(slerp_gain=1.0)
+    _assert(f.fused_pose() is None, "fused_pose deve essere None prima di una posa")
+    q = _from_euler(0.1, 0.2, -0.3)
+    p = np.array([0.2, -0.1, 0.7])
+    f.correct(q, p, now=0.0)
+    fp = f.fused_pose()
+    _assert(fp is not None, "fused_pose None dopo una correzione camera")
+    _assert(_quat_close(fp[0], q), "fused_pose q diverso dalla posa camera (slerp=1)")
+    _assert(np.allclose(fp[1], p), "fused_pose p_cam diverso dalla posizione camera")
+    print("ok  fused_pose (None senza posa, poi q/p_cam corretti)")
+
+
+def test_screen_mapper():
+    """ScreenMapper: calibrazione centra il cursore; posa identica resta al centro; una
+    rotazione sposta il cursore su un lato. Verifica la catena T1/T2/T3 del controllo mouse."""
+    import mouse_pointer as MP
+    W, H = 1920, 1080
+    m = MP.ScreenMapper(calib_dist=0.5, reach=0.30, mirror=True, invert_y=False,
+                        smooth=0.0, screen_w=W, screen_h=H)
+    T1 = np.eye(4); T1[2, 3] = 0.6              # tag frontale a 0.6 m (R=I)
+    cx, cy = m.calibrate(T1)
+    _assert(abs(cx - W // 2) <= 1 and abs(cy - H // 2) <= 1, "calibrazione non centrata")
+    res = m.map(T1.copy())
+    _assert(res is not None and abs(res[0] - W // 2) <= 2 and abs(res[1] - H // 2) <= 2,
+            "posa identica alla calibrazione non resta al centro")
+    a = math.radians(10)                         # ruota il tag di 10 deg attorno a Y
+    Ry = np.eye(4); Ry[2, 3] = 0.6
+    Ry[0, 0] = math.cos(a); Ry[0, 2] = math.sin(a)
+    Ry[2, 0] = -math.sin(a); Ry[2, 2] = math.cos(a)
+    res2 = m.map(Ry)
+    _assert(res2 is not None and res2[0] != W // 2, "una rotazione non muove il cursore")
+    print("ok  ScreenMapper (calibra al centro, posa identica resta, rotazione sposta)")
+
+
 def main():
     tests = [test_matrix_roundtrip, test_rotvec_and_multiply, test_slerp_endpoints_and_mid,
-             test_predict_integrates_gyro, test_zero_relative_output, test_stale_gap_resets]
+             test_predict_integrates_gyro, test_zero_relative_output, test_stale_gap_resets,
+             test_fused_pose, test_screen_mapper]
     failed = 0
     for t in tests:
         try:

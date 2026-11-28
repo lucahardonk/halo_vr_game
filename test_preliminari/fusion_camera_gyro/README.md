@@ -35,7 +35,7 @@ correct(q_cam, p_cam, t) ad ogni frame  :  q <- slerp(q, q_cam, gain)  [aggancio
 - Un **vuoto temporale** oltre 0.5 s (es. tag perso a lungo) non viene integrato, per non
   accumulare un salto.
 
-## Lo ZERO (INVIO)
+## Lo ZERO (INVIO) e il controllo mouse
 
 Quando premi **INVIO** registro la **posizione iniziale e l'orientamento correnti**: quello
 diventa lo **0**. Da quel momento l'uscita e' **relativa** allo zero:
@@ -43,14 +43,45 @@ diventa lo **0**. Da quel momento l'uscita e' **relativa** allo zero:
 - orientamento relativo `R/P/Y` in gradi;
 - posizione relativa `x/y/z` in metri, espressa nel frame dello zero.
 
-Premi INVIO di nuovo in qualunque momento per ri-azzerare.
+**INVIO fa due cose insieme:** azzera l'orientamento **e centra il cursore** sul monitor,
+calibrando il puntatore sulla posa fusa corrente. Premi INVIO di nuovo in qualunque momento
+per ri-azzerare + ri-centrare. Premi **SPAZIO** per mettere **in pausa / riattivare** il
+movimento del cursore (utile per riprendere il controllo con la mano).
+
+### Come si muove il cursore
+
+Stesso metodo "laser pointer" della demo `mouse_control` (catena `T1/T2/T3`), **ma guidato
+dall'orientamento FUSO** (camera + gyro): il raggio che esce dal tag viene proiettato sul
+piano dello schermo. Siccome l'orientamento e' aggiornato dal gyro ad alta frequenza, il
+**cursore si muove fluido anche tra un frame camera e l'altro**, e la camera lo riancora
+senza deriva.
+
+- Il cursore e' **limitato a un solo monitor** (`--monitor`, default **0**) e, all'INVIO,
+  parte **centrato**.
+- Backend: su Linux usa un **puntatore virtuale del kernel** (`/dev/uinput`, funziona anche
+  su Wayland); se non disponibile ripiega su `pyautogui` (solo X11). Scegli con `--mouse`.
+- I tasti **INVIO/SPAZIO sono globali** (letti da `/dev/input`), quindi funzionano anche se la
+  finestra della preview non e' in primo piano.
+- Se il cursore va **al contrario** sull'asse x usa `--no-mirror`; se sale quando punti in
+  basso usa `--invert-y`. `--reach` regola quanta "portata" (metri) copre mezza larghezza di
+  schermo; `--smooth` (0..1) regola la morbidezza.
+- In modalita' `--demo` il mouse e' **disattivato** apposta (non ruba il cursore nei test);
+  usa `--no-mouse` per disattivarlo anche sull'hardware reale.
+
+## Camera capovolta (`--rot180`)
+
+Se monti la **camera a testa in giu'**, passa `--rot180`: ruoto il feed di **180 gradi**
+prima del rilevamento, cosi' si correggono **sia l'immagine sia le direzioni** in un colpo
+solo. Gli intrinseci restano validi perche' il punto principale della Kinect v1 e' il centro
+esatto del sensore 640x480.
 
 ## File
 
 | file | cosa fa |
 |------|---------|
-| `fusion_camera_gyro.py` | avvio: apre camera + IMU, ciclo predict/correct, stampa, INVIO=zero |
-| `fusion.py` | `GyroCameraFusion`: predict (gyro), correct (slerp verso camera), set_zero, snapshot |
+| `fusion_camera_gyro.py` | avvio: apre camera + IMU, ciclo predict/correct, controllo mouse, INVIO=zero+centra |
+| `fusion.py` | `GyroCameraFusion`: predict (gyro), correct (slerp verso camera), set_zero, fused_pose, snapshot |
+| `mouse_pointer.py` | controllo mouse "laser pointer": geometria monitor, backend uinput/pyautogui, tasti globali, `ScreenMapper` |
 | `quaternion.py` | quaternioni Hamilton (solo numpy): multiply, slerp, matrice, rotvec, euler |
 | `camera_tag.py` | `CameraSource` (Kinect v1 + AprilTag, da mouse_control) e `SyntheticCamera` |
 | `imu_ble.py` | `ImuBle` (gyro via BlueZ/D-Bus, da bluetooth_test) e `SyntheticImu` |
@@ -69,8 +100,23 @@ cd test_preliminari
 source .venv/bin/activate
 ```
 
-(Le dipendenze di questo test — numpy, opencv-contrib-python, dbus-fast — sono gia' incluse
-nel `requirements.txt` aggregato.)
+(Le dipendenze di questo test — numpy, opencv-contrib-python, dbus-fast, **evdev**, **pyautogui**
+— sono gia' incluse nel `requirements.txt` aggregato.)
+
+### Permessi per il cursore virtuale (uinput)
+
+Per muovere il cursore con `/dev/uinput` (il backend migliore, funziona anche su Wayland) e per
+leggere i tasti globali da `/dev/input` serve una volta sola:
+
+```bash
+sudo modprobe uinput
+sudo usermod -aG input "$USER"      # poi logout/login
+# regola udev per dare accesso al gruppo 'input' su uinput:
+echo 'KERNEL=="uinput", GROUP="input", MODE="0660"' | sudo tee /etc/udev/rules.d/99-uinput.rules
+sudo udevadm control --reload-rules && sudo udevadm trigger
+```
+
+Se non vuoi configurarlo, lo script ripiega su `pyautogui` (solo X11) con `--mouse pyautogui`.
 
 ## Uso reale (Kinect + IMU)
 
@@ -82,12 +128,16 @@ nel `requirements.txt` aggregato.)
 
 ```bash
 cd test_preliminari/fusion_camera_gyro
-python3 fusion_camera_gyro.py --tag-size 0.05        # lato del quadrato nero del tag, in metri
+# tag reale 65 mm, camera capovolta, cursore sul monitor 0:
+python3 fusion_camera_gyro.py --tag-size 0.065 --monitor 0 --rot180
 # opzionale: --address 18:FE:03:D9:D4:4B  (MAC dell'IMU gia' connessa)
 # opzionale: --tag-id 0   --index 0   --slerp 0.12   --no-preview
+# cursore al contrario? aggiungi --no-mirror  oppure  --invert-y
+# niente cursore (solo lettura posa)? aggiungi --no-mouse
 ```
 
-- **INVIO** = fissa lo zero · **q / ESC / Ctrl+C** = esci.
+- **INVIO** = fissa lo zero **e centra il cursore** · **SPAZIO** = pausa/riprendi cursore ·
+  **q / ESC / Ctrl+C** = esci.
 - La finestra mostra il tag rilevato e, in sovrimpressione, Hz gyro/camera, stato bias e
   orientamento/posizione relativi.
 
@@ -117,5 +167,6 @@ python3 test_fusion.py
 - Se durante i movimenti la fusione "combatte" (scatti quando arriva il frame camera), prova
   ad abbassare `--slerp`; se invece l'IMU risulta ruotata rispetto al tag, imposta
   `R_GYRO_TO_TAG` in `fusion.py`.
-- Il mapping orientamento/posizione -> mouse/schermo (come in `mouse_control`) e' un passo
-  successivo: qui l'obiettivo e' solo avere l'orientamento fuso, fluido e senza deriva.
+- Il **controllo mouse** (mapping orientamento fuso -> cursore, metodo `mouse_control`) e' ora
+  integrato in `mouse_pointer.py`: verificato **in sintetico** (`test_screen_mapper`), ma la
+  prova con mouse reale va fatta sul NUC.

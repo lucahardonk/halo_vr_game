@@ -128,6 +128,18 @@ class GyroCameraFusion:
             self.R_ref_T = Q.matrix(self.q_ref).T
             return True
 
+    # ---------------------------------------------------------------- pose fusa
+    def fused_pose(self):
+        """Ritorna (q_fuso, p_cam) correnti sotto lock, o None se non c'e' ancora una posa.
+
+        Serve al controllo mouse: ricostruisce la matrice 4x4 T1 (tag->camera) usando
+        l'orientamento FUSO (gyro+camera, alta frequenza) e l'ultima posizione camera.
+        Cosi' il cursore si aggiorna fluido tra un frame camera e l'altro grazie al gyro."""
+        with self.lock:
+            if self.q is None or self.p_cam is None:
+                return None
+            return self.q.copy(), self.p_cam.copy()
+
     # ---------------------------------------------------------------- uscita
     def snapshot(self, now=None):
         now = self.clock() if now is None else now

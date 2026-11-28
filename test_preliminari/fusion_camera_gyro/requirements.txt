@@ -6,3 +6,5 @@
 numpy
 opencv-contrib-python>=4.7     # camera Kinect v1 + rilevamento/posa AprilTag
 dbus-fast>=2.0; sys_platform == "linux"   # streaming gyro via BlueZ (solo IMU reale)
+evdev>=1.6; sys_platform == "linux"       # cursore virtuale /dev/uinput + tasti globali (mouse reale)
+pyautogui                                  # backend mouse di ripiego (X11)

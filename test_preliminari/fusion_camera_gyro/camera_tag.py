@@ -155,16 +155,22 @@ class _TagPoseEstimator:
 class CameraSource:
     """Kinect reale + stima AprilTag. read() -> (frame_bgr, pose|None, now)."""
 
-    def __init__(self, tag_size, tag_id=None, index=0, clock=time.monotonic):
+    def __init__(self, tag_size, tag_id=None, index=0, clock=time.monotonic, rot180=False):
         self._cam = _open_kinect(index)
         self.name = self._cam.name
         self._est = _TagPoseEstimator(tag_size, tag_id)
         self.clock = clock
+        self.rot180 = bool(rot180)   # camera montata a testa in giu': ruota il feed di 180 deg
         import cv2
         self.cv2 = cv2
 
     def read(self):
         frame = self._cam.read()
+        # Camera capovolta: ruota il frame di 180 deg PRIMA del rilevamento, cosi' sia la
+        # posa sia la preview risultano corretti. Il punto principale (CX,CY) e' il centro
+        # esatto di 640x480, quindi gli intrinseci restano validi dopo la rotazione.
+        if self.rot180:
+            frame = self.cv2.rotate(frame, self.cv2.ROTATE_180)
         gray = self.cv2.cvtColor(frame, self.cv2.COLOR_BGR2GRAY)
         corners, ids = self._est.detect(gray)
         pose, corners, ids = self._est.first_pose(corners, ids)

@@ -24,9 +24,18 @@ import numpy as np
 
 import quaternion as Q
 from fusion import GyroCameraFusion
+import mouse_pointer as MP
 
-PREVIEW_WINDOW = "fusion_camera_gyro (INVIO = zero, q = esci)"
+PREVIEW_WINDOW = "fusion_camera_gyro (INVIO = zero+centra, SPAZIO = pausa, q = esci)"
 TAG_LOST_HOLD_S = 0.3
+
+
+def _pose_to_T(q, p):
+    """Costruisce la matrice 4x4 T1 (tag->camera) da quaternione fuso + posizione camera."""
+    T = np.eye(4)
+    T[:3, :3] = Q.matrix(q)
+    T[:3, 3] = np.asarray(p, dtype=float)
+    return T
 
 
 # ----------------------------------------------------------------- moto sintetico
@@ -104,8 +113,31 @@ def parse_args():
     p.add_argument("--duration", type=float, default=0.0, help="esci dopo N secondi (0 = infinito)")
     p.add_argument("--auto-zero", type=float, default=0.0,
                    help="fissa lo zero automaticamente dopo N secondi (per test non interattivi)")
+    # camera montata capovolta
+    p.add_argument("--rot180", action="store_true",
+                   help="camera a testa in giu': ruota il feed di 180 gradi (immagine + direzioni)")
+    # controllo mouse (metodo laser pointer T1/T2/T3, guidato dall'orientamento FUSO)
+    p.add_argument("--no-mouse", action="store_true", help="non muovere il cursore (solo lettura posa)")
+    p.add_argument("--mouse", choices=["auto", "uinput", "pyautogui"], default="auto",
+                   help="backend cursore: auto|uinput|pyautogui (default auto)")
+    p.add_argument("--monitor", default="0",
+                   help="monitor su cui limitare il cursore: indice xrandr (es. 0), nome, "
+                        "oppure x,y,w,h. Default 0")
+    p.add_argument("--desktop", default="auto",
+                   help="estensione desktop virtuale 'WxH' per scalare il cursore (default auto da xrandr)")
+    p.add_argument("--calib-dist", type=float, default=0.5,
+                   help="distanza virtuale tag-schermo alla calibrazione, m (default 0.5)")
+    p.add_argument("--reach", type=float, default=0.30,
+                   help="meta' larghezza schermo in metri di 'portata' del puntamento (default 0.30)")
+    p.add_argument("--no-mirror", action="store_true",
+                   help="NON specchiare l'asse x (usa se il cursore va a destra quando punti a sinistra)")
+    p.add_argument("--invert-y", action="store_true",
+                   help="inverti l'asse y (usa se il cursore sale quando punti in basso)")
+    p.add_argument("--smooth", type=float, default=0.5,
+                   help="smoothing cursore 0..1 (0=nessuno, alto=piu' liscio ma piu' lag; default 0.5)")
     args = p.parse_args()
     args.slerp = min(max(args.slerp, 0.0), 1.0)
+    args.smooth = min(max(args.smooth, 0.0), 0.99)
     if args.tag_size <= 0:
         p.error("--tag-size deve essere > 0")
     return args
@@ -122,7 +154,7 @@ def build_sources(args, fusion):
         return cam, imu, "DEMO sintetica (nessuna Kinect, nessun BLE)"
     from camera_tag import CameraSource
     from imu_ble import ImuBle
-    cam = CameraSource(args.tag_size, args.tag_id, args.index)
+    cam = CameraSource(args.tag_size, args.tag_id, args.index, rot180=args.rot180)
     status_lock = threading.Lock()
 
     def on_status(msg):
@@ -142,8 +174,30 @@ def main():
         print(f"ERRORE: {exc}", file=sys.stderr)
         return 1
 
+    # ---- controllo mouse (disattivato in --demo: niente furto del cursore nei test) ----
+    mouse_enabled = not args.no_mouse and not args.demo
+    mouse = mapper = listener = None
+    center = None
+    if mouse_enabled:
+        try:
+            mon, desk, geo_info = MP.resolve_geometry(args.monitor, args.desktop)
+            for ln in geo_info:
+                print(ln)
+            mouse = MP.make_mouse(args.mouse, mon, desk)
+            mapper = MP.ScreenMapper(args.calib_dist, args.reach, not args.no_mirror,
+                                     args.invert_y, args.smooth, mon[2], mon[3])
+            center = (mon[2] // 2, mon[3] // 2)
+            print(f"[mouse] {mouse.name} | monitor {mon[2]}x{mon[3]}+{mon[0]}+{mon[1]} "
+                  f"(desktop {desk[2]}x{desk[3]})")
+        except Exception as exc:
+            print(f"[mouse] disattivato: {exc}")
+            mouse = mapper = None
+            mouse_enabled = False
+    elif args.demo and not args.no_mouse:
+        print("[mouse] disattivato in --demo (nessun cursore mosso)")
+
     print(info)
-    print(f"slerp gain = {args.slerp:.2f}  (INVIO = zero, q/ESC/Ctrl+C = esci)")
+    print(f"slerp gain = {args.slerp:.2f}  (INVIO = zero+centra, SPAZIO = pausa, q/ESC/Ctrl+C = esci)")
     imu.start()
 
     preview = not args.no_preview
@@ -159,12 +213,32 @@ def main():
 
     keys = queue.Queue()
     start_terminal_reader(keys)
+    if mouse_enabled:
+        listener = MP.start_global_listener(keys)   # INVIO/SPAZIO globali anche senza focus
+        if listener is not None:
+            print(f"[tasti] {getattr(listener, 'name', 'globale')}")
 
     last_pose, last_seen = None, 0.0
     last_print = 0.0
     start = time.monotonic()
     zeroed = False
+    active = False          # cursore attivo (True dopo INVIO; SPAZIO alterna pausa)
     rc = 0
+
+    def do_zero_and_center():
+        """INVIO: fissa lo zero del gyro, calibra il puntatore sulla posa fusa corrente e
+        centra il cursore sul monitor 0. Ritorna True se riuscito (serve una posa)."""
+        if not fusion.set_zero():
+            print("Nessuna posa disponibile: inquadra il tag (e attendi l'IMU), poi INVIO.", flush=True)
+            return False
+        if mapper is not None:
+            fp = fusion.fused_pose()
+            if fp is not None:
+                mapper.calibrate(_pose_to_T(fp[0], fp[1]))
+                if mouse is not None and center is not None:
+                    mouse.move(center[0], center[1])
+        print("ZERO fissato: orientamento azzerato e cursore centrato sul monitor.", flush=True)
+        return True
     try:
         while True:
             now = time.monotonic()
@@ -177,25 +251,37 @@ def main():
                 last_pose, last_seen = pose, t_cam
 
             if args.auto_zero and not zeroed and now - start > args.auto_zero:
-                if fusion.set_zero():
+                if do_zero_and_center():
                     zeroed = True
+                    active = True
                     print(f"[auto] ZERO fissato a t={now - start:.1f}s", flush=True)
 
-            # tasti: finestra preview, poi coda terminale
+            # tasti: finestra preview, poi coda terminale/globale
             if preview:
                 k = cv2.waitKey(1) & 0xFF
                 if k in (13, 10):
                     keys.put("enter")
+                elif k == 32:
+                    keys.put("space")
                 elif k in (ord("q"), 27):
                     break
             while not keys.empty():
                 key = keys.get_nowait()
                 if key == "enter":
-                    if fusion.set_zero():
+                    if do_zero_and_center():
                         zeroed = True
-                        print("ZERO fissato: posizione e orientamento correnti sono il riferimento.", flush=True)
-                    else:
-                        print("Nessuna posa disponibile: inquadra il tag (e attendi l'IMU), poi INVIO.", flush=True)
+                        active = True
+                elif key == "space":
+                    active = not active
+                    print(f"[mouse] {'ATTIVO' if active else 'IN PAUSA'}", flush=True)
+
+            # ---- muovi il cursore dall'orientamento FUSO (alta frequenza tra i frame camera) ----
+            if mouse_enabled and active and mapper is not None:
+                fp = fusion.fused_pose()
+                if fp is not None:
+                    res = mapper.map(_pose_to_T(fp[0], fp[1]))
+                    if res is not None:
+                        mouse.move(res[0], res[1])
 
             snap = fusion.snapshot(now)
             if now - last_print > 0.1:          # stampa ~10 Hz
@@ -222,6 +308,13 @@ def main():
     finally:
         imu.stop()
         cam.close()
+        if mouse is not None:
+            mouse.close()
+        if listener is not None:
+            try:
+                listener.stop()
+            except Exception:
+                pass
         if preview and cv2 is not None:
             cv2.destroyAllWindows()
     return rc
