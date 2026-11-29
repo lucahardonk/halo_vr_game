@@ -26,9 +26,30 @@ DEVICE_IFACE = "org.bluez.Device1"
 CHAR_IFACE = "org.bluez.GattCharacteristic1"
 PROPS_IFACE = "org.freedesktop.DBus.Properties"
 
-PAYLOAD_FMT = "<B9f"                 # B pulsanti + 9 float32 (acc, gyro, mag)
-PAYLOAD_SIZE = struct.calcsize(PAYLOAD_FMT)
-assert PAYLOAD_SIZE == 37, PAYLOAD_SIZE
+# Frame BLE di firmware/halo_controller/halo_controller.ino (38 byte, little-endian):
+#   9 float32 (ax ay az [m/s^2], gx gy gz [deg/s], mx my mz [uT]) + uint16 button_mask
+#   bit0=W 1=S 2=D 3=A 4=Q 5=E 6=R 7=MOUSE_LEFT 8=MOUSE_RIGHT (1 = premuto)
+BLE_PAYLOAD_FMT = "<9fH"
+BLE_PAYLOAD_SIZE = struct.calcsize(BLE_PAYLOAD_FMT)
+assert BLE_PAYLOAD_SIZE == 38, BLE_PAYLOAD_SIZE
+# Frame del vecchio bluetooth_test.ino (37 byte: uint8 pulsanti PRIMA dei 9 float), ancora accettato.
+LEGACY_PAYLOAD_FMT = "<B9f"
+LEGACY_PAYLOAD_SIZE = struct.calcsize(LEGACY_PAYLOAD_FMT)
+assert LEGACY_PAYLOAD_SIZE == 37, LEGACY_PAYLOAD_SIZE
+
+# Ordine LOGICO di `values` passato ai callback (invariato rispetto a prima, usato da fusion.py):
+#   values = (button_mask, ax, ay, az, gx, gy, gz, mx, my, mz)
+PAYLOAD_FMT = "<H9f"
+
+
+def decode_payload(data):
+    """bytes BLE -> values nell'ordine logico (button_mask, 9 float), o None se lunghezza ignota."""
+    if len(data) == BLE_PAYLOAD_SIZE:
+        *floats, buttons = struct.unpack(BLE_PAYLOAD_FMT, data)
+        return (buttons, *floats)
+    if len(data) == LEGACY_PAYLOAD_SIZE:
+        return struct.unpack(LEGACY_PAYLOAD_FMT, data)
+    return None
 
 
 def rev2_gyro_rad(values):
@@ -42,11 +63,13 @@ def rev2_gyro_rad(values):
 
 # ----------------------------------------------------------------- BLE reale
 class ImuBle:
-    def __init__(self, callback, address=None, clock=time.monotonic, on_status=None):
+    def __init__(self, callback, address=None, clock=time.monotonic, on_status=None, on_disconnect=None):
         self.callback = callback
         self.address = address
         self.clock = clock
         self.on_status = on_status or (lambda msg: None)
+        # chiamato a fine sessione BLE (disconnessione/arresto): es. rilascia i tasti emulati
+        self.on_disconnect = on_disconnect or (lambda: None)
         self._thread = None
         self._loop = None
         self._stop = threading.Event()
@@ -146,7 +169,7 @@ class ImuBle:
                 char_path, char_props = self._find_char(objs, dev_path)
                 if char_path:
                     return dev_path, props, char_path, char_props
-                msg = f"Connesso ma characteristic {DATA_UUID} assente: firmware bluetooth_test.ino caricato?"
+                msg = f"Connesso ma characteristic {DATA_UUID} assente: firmware halo_controller.ino caricato?"
             if msg != last:
                 self.on_status(msg)
                 last = msg
@@ -171,11 +194,8 @@ class ImuBle:
                 return None
             iface, changed = msg.body[0], msg.body[1]
             if msg.path == char_path and iface == CHAR_IFACE and "Value" in changed:
-                data = bytes(changed["Value"].value)
-                if len(data) != PAYLOAD_SIZE:
-                    return None
-                values = struct.unpack(PAYLOAD_FMT, data)
-                if not np.all(np.isfinite(values)):
+                values = decode_payload(bytes(changed["Value"].value))
+                if values is None or not np.all(np.isfinite(values)):
                     return None
                 self.callback(rev2_gyro_rad(values), self.clock(), values)
             elif msg.path == dev_path and iface == DEVICE_IFACE and "Connected" in changed:
@@ -197,6 +217,10 @@ class ImuBle:
                 self.on_status("IMU disconnessa: riconnettila dalla GUI, resto in attesa...")
         finally:
             bus.remove_message_handler(handler)
+            try:
+                self.on_disconnect()
+            except Exception as exc:
+                self.on_status(f"on_disconnect fallito: {exc}")
             if not disconnected.is_set():
                 try:
                     await self._call(bus, destination=BLUEZ, path=char_path,

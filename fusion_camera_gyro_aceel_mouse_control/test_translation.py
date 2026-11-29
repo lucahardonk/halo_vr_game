@@ -39,7 +39,7 @@ def initialized(q=None, enabled=True):
 
 class TranslationTests(unittest.TestCase):
     def test_stationary_nonidentity_and_units(self):
-        firmware = (Path(__file__).parent.parent / 'bluetooth_test/bluetooth_test.ino').read_text()
+        firmware = (Path(__file__).parent / 'firmware/halo_controller/halo_controller.ino').read_text()
         self.assertIn('payload.ax = x * G_TO_MS2', firmware)
         self.assertIn('G_TO_MS2 = 9.80665f', firmware)
         for rotation in ([.4, -.7, 1.], [math.pi, 0, 0], [0, math.pi/2, 0]):

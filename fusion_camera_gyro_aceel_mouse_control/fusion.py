@@ -23,7 +23,7 @@ import numpy as np
 import quaternion as Q
 from translation import TranslationFusion
 
-NUM_BUTTONS = 7      # pulsanti bit-packed nel frame BLE (bit0..bit6, come bluetooth_test.ino)
+NUM_BUTTONS = 9      # pulsanti bit-packed nel frame BLE (bit0..bit8, firmware/halo_controller)
 
 
 class GyroCameraFusion:

@@ -248,6 +248,8 @@ def parse_args():
     p.add_argument("--reach", type=float, default=0.30, help="meta' larghezza schermo in metri (default 0.30)")
     p.add_argument("--no-mirror", action="store_true", help="non specchiare l'asse x sullo schermo")
     p.add_argument("--smooth", type=float, default=0.5, help="smoothing cursore 0..0.99 (default 0.5)")
+    p.add_argument("--no-buttons", action="store_true",
+                   help="non emulare tastiera (W S D A Q E R) e click mouse dai pulsanti del controller")
     # test senza hardware
     p.add_argument("--demo", action="store_true", help="camera + IMU sintetiche")
     p.add_argument("--demo-mount", type=float, nargs=3, default=None, metavar=("RX", "RY", "RZ"),
@@ -263,7 +265,8 @@ def parse_args():
     return args
 
 
-def build_sources(args, fusion):
+def build_sources(args, fusion, buttons=None):
+    """buttons: ButtonEmulator opzionale, aggiornato a ogni frame BLE con il button_mask."""
     if args.demo:
         from camera_tag import SyntheticCamera
         from imu_ble import SyntheticImu
@@ -276,7 +279,14 @@ def build_sources(args, fusion):
     from camera_tag import CameraSource
     from imu_ble import ImuBle
     cam = CameraSource(args.tag_size, args.tag_id, args.index, rot180=args.rot180)
-    imu = ImuBle(fusion.predict, args.address, on_status=lambda m: print(f"[IMU] {m}", flush=True))
+    if buttons is None:
+        imu = ImuBle(fusion.predict, args.address, on_status=lambda m: print(f"[IMU] {m}", flush=True))
+    else:
+        def on_frame(gyro_rad, now, values):
+            fusion.predict(gyro_rad, now, values)   # fusione/mouse: invariati
+            buttons.update(values[0])               # tastiera + click: solo sui fronti
+        imu = ImuBle(on_frame, args.address, on_status=lambda m: print(f"[IMU] {m}", flush=True),
+                     on_disconnect=buttons.release_all)
     return cam, imu, f"Kinect: {cam.name} | IMU: {imu.name}"
 
 
@@ -340,8 +350,19 @@ def main():
     fusion = GyroCameraFusion(slerp_gain=args.slerp, translation=not args.no_translation_fusion)
     fusion.set_r_imu_tag(T[:3, :3], T[:3, 3])
 
+    # ---- pulsanti controller -> tastiera W S D A Q E R + click sinistro/destro (pynput) ----
+    buttons = None
+    if not args.no_buttons and not args.demo:
+        from button_input import make_button_emulator
+        try:
+            buttons = make_button_emulator(on_error=lambda m: print(f"[pulsanti] {m}", flush=True))
+            print(f"[pulsanti] emulazione attiva via {buttons.name}: "
+                  "D2=W D3=S D4=D D5=A D6=Q D7=E D8=R D9=click sx D10=click dx")
+        except RuntimeError as exc:
+            print(f"[pulsanti] disattivati: {exc}")
+
     try:
-        cam, imu, info = build_sources(args, fusion)
+        cam, imu, info = build_sources(args, fusion, buttons)
     except RuntimeError as exc:
         print(f"ERRORE: {exc}", file=sys.stderr)
         return 1
@@ -448,6 +469,10 @@ def main():
             # ---- tasti ----
             if preview:
                 k = cv2.waitKey(1) & 0xFF
+                # Tasti iniettati dal controller (es. Q/S/R) con la preview in primo piano non devono
+                # diventare comandi (esci/salva/riallinea): li ignoriamo.
+                if buttons is not None and k != 255 and buttons.recently_pressed(chr(k).lower()):
+                    k = 255
                 if k in (13, 10):
                     keys.put("enter")
                 elif k == 32:
@@ -531,6 +556,8 @@ def main():
         print("\nCtrl+C: uscita.")
     finally:
         imu.stop()
+        if buttons is not None:
+            buttons.release_all()  # nessun tasto/click lasciato "incastrato" premuto
         pump.stop()  # il thread camera chiude il device dopo l'ultima lettura
         if mouse is not None:
             mouse.close()

@@ -16,7 +16,9 @@ propaga l'orientamento fra un frame e l'altro; a ogni frame camera la deriva è 
 | `imu_ble.py` | stream BLE dell'IMU_BTN via D-Bus (da `bluetooth_test/test_receiver.py`) |
 | `mouse_pointer.py` | geometria monitor, backend mouse, metodo T1/T2/T3 (da `tag_mouse_control`) |
 | `quaternion.py` | quaternioni minimi (numpy) |
-| `test_fusion.py` / `test_translation.py` | test senza hardware |
+| `button_input.py` | 9 pulsanti del controller → tasti W S D A Q E R + click sx/dx (pynput, solo sui fronti) |
+| `firmware/halo_controller/halo_controller.ino` | firmware Nano 33 BLE Sense Rev2: IMU + 9 pulsanti → BLE 38 byte |
+| `test_fusion.py` / `test_translation.py` / `test_buttons.py` | test senza hardware |
 
 ### Uso
 
@@ -34,6 +36,39 @@ L'IMU va connessa PRIMA dalla GUI Bluetooth di Ubuntu (lo script non scansiona).
 
 Procedura (uguale a `tag_mouse_control`): tag perpendicolare allo schermo a ~50 cm, **INVIO** →
 zero e cursore al centro del monitor. **SPAZIO** mette in pausa il cursore, **q** esce.
+
+### Firmware e pulsanti del controller
+
+Caricare `firmware/halo_controller/halo_controller.ino` (librerie `ArduinoBLE` + `Arduino_BMI270_BMM150`).
+Tutti i pulsanti sono `INPUT_PULLUP` (un capo al pin, l'altro a GND): premuto = LOW = bit a 1.
+
+| bit | pin | azione PC |
+|---|---|---|
+| 0 | D2 | tasto W |
+| 1 | D3 | tasto S |
+| 2 | D4 | tasto D |
+| 3 | D5 | tasto A |
+| 4 | D6 | tasto Q |
+| 5 | D7 | tasto E |
+| 6 | D8 | tasto R |
+| 7 | D9 | click sinistro |
+| 8 | D10 | click destro |
+
+Pacchetto BLE notify (38 byte, little-endian, `struct "<9fH"`):
+
+| byte | campo |
+|---|---|
+| 0–11 | `float32` ax, ay, az (m/s²) |
+| 12–23 | `float32` gx, gy, gz (°/s) |
+| 24–35 | `float32` mx, my, mz (µT) |
+| 36–37 | `uint16` button_mask (bit 9–15 = 0) |
+
+`imu_ble.decode_payload()` accetta anche il vecchio frame da 37 byte di `bluetooth_test.ino`.
+L'emulazione invia press al fronte 0→1 e release al fronte 1→0 (nessuno spam di keydown) e
+rilascia tutto alla disconnessione BLE o all'uscita. `--no-buttons` la disattiva; in `--demo` è spenta.
+Nota: pynput inietta via X11; su sessione Wayland raggiunge solo finestre XWayland (giochi via
+Proton/Wine lo sono di solito). Con la preview OpenCV in primo piano i tasti Q/S/R emulati vengono
+ignorati come comandi.
 
 ### T_tag_imu: roto-traslazione tag ↔ IMU
 
