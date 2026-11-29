@@ -71,7 +71,7 @@ Premi `x/y/z` finché la gravità punta in basso e lo scarto resta piccolo, poi 
 
 Convenzioni: tag (dopo il flip in `camera_tag.py`) X destra, Y giù, Z dentro il tag, come la camera.
 IMU (verificato sperimentalmente): l'accelerometro della libreria `Arduino_BMI270_BMM150` sul
-Nano 33 BLE Rev2 ha la X col segno invertito e `fusion.py` la nega; il giroscopio invece si usa
-così com'è (`imu_ble.rev2_gyro_rad`, controllato con la freccia ω su X, Y, Z). Poi si applica
+Nano 33 BLE Rev2 ha la X col segno invertito e `fusion.py` la nega; del giroscopio si invertono
+X e Y (`imu_ble.rev2_gyro_rad`, controllato con la freccia ω su X, Y, Z). Poi si applica
 `T_tag_imu`. Montaggio attuale:
 `T_tag_imu = Rz(+90°)` (IMU X → +Y tag, IMU Y → −X tag, IMU Z → +Z tag).
