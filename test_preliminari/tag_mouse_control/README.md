@@ -1,6 +1,6 @@
 # Mouse control con AprilTag (Kinect v1) — metodo T1/T2/T3
 
-Script singolo e autonomo: `mouse_control.py`. La Kinect v1 vede un AprilTag **tag36h11**
+Script singolo e autonomo: `tag_mouse_control.py`. La Kinect v1 vede un AprilTag **tag36h11**
 (`cv2.aruco.DICT_APRILTAG_36h11`) e il cursore segue lo spostamento del tag.
 
 ## Flusso matematico
@@ -50,8 +50,8 @@ distorsione nulla.
 sudo apt install -y libfreenect-dev
 ~/Documents/halo_vr_game/test_preliminari/setup_venv.sh      # venv unico, una volta sola
 source ~/Documents/halo_vr_game/test_preliminari/.venv/bin/activate
-cd ~/Documents/halo_vr_game/test_preliminari/mouse_control
-python3 mouse_control.py --tag-size 0.05      # lato del quadrato NERO del tag, in metri
+cd ~/Documents/halo_vr_game/test_preliminari/tag_mouse_control
+python3 tag_mouse_control.py --tag-size 0.05      # lato del quadrato NERO del tag, in metri
 ```
 
 1. Lo script dice: *"Posiziona il tag al centro dello schermo a ~50 cm, rivolto verso lo schermo. Premi INVIO per calibrare."*
@@ -82,7 +82,7 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 ```
 
 All'avvio lo script stampa `Mouse: uinput ...`. Se stampa `pyautogui`, uinput non è utilizzabile:
-`python mouse_control.py --mouse uinput ...` mostra il motivo esatto.
+`python tag_mouse_control.py --mouse uinput ...` mostra il motivo esatto.
 
 ## Più monitor
 

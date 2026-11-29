@@ -21,8 +21,8 @@ Keys: ENTER = calibrate / recalibrate, SPACE = pause / resume mouse control,
 Keys are read from: the terminal (ENTER), the preview window (ENTER/SPACE/q) and,
 if pynput is installed and works (X11), globally from any window.
 
-    python3 mouse_control.py --tag-size 0.05
-    python3 mouse_control.py --tag-size 0.065 --calib-dist 0.5 --reach 0.30 --no-preview
+    python3 tag_mouse_control.py --tag-size 0.05
+    python3 tag_mouse_control.py --tag-size 0.065 --calib-dist 0.5 --reach 0.30 --no-preview
 """
 import argparse
 import ctypes as C
@@ -57,7 +57,7 @@ DIST_COEFFS = np.zeros(5, dtype=np.float64)
 # camera, so a tag facing the camera has R ~= I, consistent with T2 = identity rotation.
 FLIP = np.diag([1.0, -1.0, -1.0])
 
-PREVIEW_WINDOW = "mouse_control - Kinect (ENTER calibra, SPACE pausa, q esci)"
+PREVIEW_WINDOW = "tag_mouse_control - Kinect (ENTER calibra, SPACE pausa, q esci)"
 TAG_LOST_HOLD_S = 0.3
 KEY_DEBOUNCE_S = 0.25
 

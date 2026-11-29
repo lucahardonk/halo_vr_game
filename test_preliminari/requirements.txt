@@ -7,5 +7,6 @@
 # Ogni test ha il suo requirements.txt: quando ne aggiungi uno nuovo, aggiungi qui la riga -r.
 -r kinect_base/1_kinect_dashboard/requirements.txt
 -r kinect_base/2_apriltag_pose/requirements.txt
--r mouse_control/requirements.txt
+-r tag_mouse_control/requirements.txt
 -r bluetooth_test/requirements.txt
+-r fusion_camera_gyro/requirements.txt
