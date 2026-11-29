@@ -32,12 +32,10 @@ assert PAYLOAD_SIZE == 37, PAYLOAD_SIZE
 
 
 def rev2_gyro_rad(values):
-    """values grezzi (10) -> gyro in rad/s nel frame IMU destrorso.
-    BMI270 library riporta gyro_x con segno invertito su Nano 33 BLE Rev2 (x=-raw.y, y=-raw.x:
-    terna sinistrorsa), quindi si nega la X."""
-    g = np.radians(np.array(values[4:7], dtype=float))
-    g[0] = -g[0]
-    return g
+    """values grezzi (10) -> gyro in rad/s nel frame IMU.
+    Il gyro si usa COSI' COME esce dalla libreria (verificato con l'overlay omega: X, Y, Z giusti).
+    Solo l'accelerometro ha la X invertita (corretta in fusion.py)."""
+    return np.radians(np.array(values[4:7], dtype=float))
 
 
 # ----------------------------------------------------------------- BLE reale
@@ -256,8 +254,8 @@ class SyntheticImu:
             if self.R_mount is not None:           # gyro misura nel SUO frame: w_imu = R^T w_tag
                 omega = self.R_mount.T @ omega
             measured = omega + self.bias + self.rng.normal(scale=self.noise, size=3)
-            # emula l'uscita della libreria BMI270: X di gyro e acc con segno invertito
-            raw = np.degrees(measured) * np.array([-1.0, 1.0, 1.0])
+            # emula la libreria BMI270: gyro senza inversioni (solo l'acc X e' invertita)
+            raw = np.degrees(measured)
             values = (0, 0.0, 0.0, 9.80665, *raw, 0.0, 0.0, 0.0)
             self.callback(rev2_gyro_rad(values), now, values)
             time.sleep(self.period)

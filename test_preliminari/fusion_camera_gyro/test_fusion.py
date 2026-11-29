@@ -99,9 +99,9 @@ def test_transforms_file():
 
 
 def test_rev2_x_sign_fix():
-    """La libreria BMI270 inverte la X di acc e gyro: il codice la ri-nega."""
+    """Acc: X invertita dal codice. Gyro: usato com'e' (verificato a mano con l'overlay omega)."""
     vals = (0, 1.0, 2.0, 3.0, 10.0, 20.0, 30.0, 0, 0, 0)
-    _assert(np.allclose(imu_ble.rev2_gyro_rad(vals), np.radians([-10, 20, 30])), "gyro X negata")
+    _assert(np.allclose(imu_ble.rev2_gyro_rad(vals), np.radians([10, 20, 30])), "gyro non invertito")
     f = GyroCameraFusion(clock=lambda: 0.0)
     f.predict([0, 0, 0], now=0.0, values=vals)
     _assert(np.allclose(f.acc_grav, [-1, 2, 3]), f"acc X negata: {f.acc_grav}")
