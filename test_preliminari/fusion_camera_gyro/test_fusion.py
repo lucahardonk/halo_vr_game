@@ -13,6 +13,7 @@ import quaternion as Q                # noqa: E402
 import transforms as TF               # noqa: E402
 from fusion import GyroCameraFusion   # noqa: E402
 import mouse_pointer as MP            # noqa: E402
+import imu_ble                        # noqa: E402
 
 
 def _assert(cond, msg):
@@ -55,7 +56,7 @@ def _run_fusion(R_mount, R_used, secs=2.0, rate=200.0, w_tag=(0.6, -0.4, 0.9)):
 
 
 def test_fusion_uses_R_imu_tag():
-    R_mount = _euler_R(90, 0, 180)               # IMU montata ruotata rispetto al tag
+    R_mount = TF.axis_rotation(2, 90)             # montaggio reale: Rz(+90) (vedi transforms.json)
     err_ok = _run_fusion(R_mount, R_mount)
     err_bad = _run_fusion(R_mount, np.eye(3))
     _assert(err_ok < 0.5, f"con la R giusta il gyro segue il tag (err {err_ok:.2f} deg)")
@@ -95,6 +96,29 @@ def test_transforms_file():
             json.dump({TF.KEY: [[0, 1.02, 0, 0], [-0.98, 0, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]}, f)
         T4 = TF.load(path)
         _assert(abs(np.linalg.det(T4[:3, :3]) - 1) < 1e-9, "sanificazione SO(3)")
+
+
+def test_rev2_x_sign_fix():
+    """La libreria BMI270 inverte la X di acc e gyro: il codice la ri-nega."""
+    vals = (0, 1.0, 2.0, 3.0, 10.0, 20.0, 30.0, 0, 0, 0)
+    _assert(np.allclose(imu_ble.rev2_gyro_rad(vals), np.radians([-10, 20, 30])), "gyro X negata")
+    f = GyroCameraFusion(clock=lambda: 0.0)
+    f.predict([0, 0, 0], now=0.0, values=vals)
+    _assert(np.allclose(f.acc_grav, [-1, 2, 3]), f"acc X negata: {f.acc_grav}")
+
+
+def test_screenshot_gravity_with_new_R():
+    """Dati reali degli screenshot (g_tag letta con la vecchia catena: Rz(-90), X non negata)."""
+    R_old = TF.axis_rotation(2, -90)
+    R_new = TF.load(TF.default_path())[:3, :3]
+    _assert(np.allclose(R_new, TF.axis_rotation(2, 90)), "transforms.json = Rz(+90)")
+    flip = np.diag([-1.0, 1.0, 1.0])
+    cases = [([-0.01, 0.96, -0.29], [0, 1, 0]),      # tag dritto: g verso +Y tag
+             ([0.97, 0.10, -0.23], [-1, 0, 0])]      # tag ruotato, X tag in alto: g verso -X tag
+    for g_old_tag, expected in cases:
+        g_lib = R_old.T @ np.array(g_old_tag)        # come usciva dalla libreria
+        g_new_tag = R_new @ (flip @ g_lib)
+        _assert(np.dot(g_new_tag, expected) > 0.9, f"{g_old_tag} -> {g_new_tag.round(2)}")
 
 
 def test_gravity_direction():

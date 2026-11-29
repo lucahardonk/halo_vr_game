@@ -70,6 +70,7 @@ class GyroCameraFusion:
                 try:
                     self.btn = int(values[0]) & ((1 << NUM_BUTTONS) - 1)
                     acc = np.array(values[1:4], dtype=float)
+                    acc[0] = -acc[0]  # BMI270 library riporta acc_x con segno invertito su Nano 33 BLE Rev2
                     if acc.size == 3 and np.all(np.isfinite(acc)):
                         if self.acc_grav is None:
                             self.acc_grav = acc.copy()

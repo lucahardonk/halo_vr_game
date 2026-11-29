@@ -70,4 +70,7 @@ solo gyro da quando è stato riallineato. Con R giusta resta a pochi gradi anche
 Premi `x/y/z` finché la gravità punta in basso e lo scarto resta piccolo, poi `s` e INVIO.
 
 Convenzioni: tag (dopo il flip in `camera_tag.py`) X destra, Y giù, Z dentro il tag, come la camera.
-IMU Rev2: X muso, Y ala sinistra, Z dorso (vedi `bluetooth_test/orientation.py`).
+IMU: la libreria `Arduino_BMI270_BMM150` sul Nano 33 BLE Rev2 restituisce X di accelerometro e
+giroscopio con segno invertito (terna sinistrorsa: `x=-raw.y`, `y=-raw.x`). Il codice nega la X
+(`fusion.py` per acc, `imu_ble.rev2_gyro_rad` per gyro), poi applica `T_tag_imu`. Montaggio attuale:
+`T_tag_imu = Rz(+90°)` (IMU X → +Y tag, IMU Y → −X tag, IMU Z → +Z tag).
