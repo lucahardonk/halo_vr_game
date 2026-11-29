@@ -2,8 +2,8 @@
 
 La connessione la fai TU dalla GUI Bluetooth di Ubuntu: lo script NON scansiona e NON si
 connette, trova via D-Bus il dispositivo gia' connesso, attiva le notifiche e per ogni frame
-chiama callback(gyro_rad, now, values). Qui interessa SOLO il giroscopio (rad/s); accelerometro
-e magnetometro non servono alla fusione gyro+camera.
+chiama callback(gyro_rad, now, values). Il gyro viene convertito in rad/s; l’accelerometro arriva già in m/s² dal firmware.
+Il magnetometro non partecipa alla fusione.
 
 ImuBle gira in un thread di background con il proprio loop asyncio: start()/stop().
 SyntheticImu genera gyro coerente con un moto noto, per i test senza hardware.
@@ -243,21 +243,33 @@ class SyntheticImu:
         if self._thread is not None:
             self._thread.join(timeout=2.0)
 
-    def _loop(self):
+    def values_at(self, now):
+        """Campione fisico deterministico salvo bias/rumore gyro configurati.
+        p è il centro tag; IMU coincidente (offset nullo). Frame camera Y verso il basso.
+        """
         h = 1e-3
+        p0, q0 = self.truth(now - h)
+        p, q = self.truth(now)
+        p1, q1 = self.truth(now + h)
+        q0, q, q1 = Q.unit(q0), Q.unit(q), Q.unit(q1)
+        if np.dot(q0, q) < 0:
+            q0 = -q0
+        if np.dot(q1, q) < 0:
+            q1 = -q1
+        qdot = (q1 - q0) / (2 * h)
+        omega = 2.0 * Q.multiply(Q.conjugate(q), qdot)[1:]
+        mount = np.eye(3) if self.R_mount is None else self.R_mount
+        measured = mount.T @ omega + self.bias + self.rng.normal(scale=self.noise, size=3)
+        acceleration = (np.asarray(p1) - 2 * np.asarray(p) + np.asarray(p0)) / h**2
+        specific_force = mount.T @ Q.matrix(q).T @ (acceleration - np.array([0, 9.80665, 0]))
+        # Solo codifica inversa dei segni già in uso, non una prova degli assi hardware.
+        raw_acc = specific_force * np.array([-1., 1., 1.])
+        raw_gyro = np.degrees(measured) * np.array([-1., 1., 1.])
+        return (0, *raw_acc, *raw_gyro, 0., 0., 0.)
+
+    def _loop(self):
         while not self._stop.is_set():
             now = self.clock()
-            # velocita' angolare corpo-frame da differenza finita di truth: omega = 2*(conj(q)⊗q̇)[1:]
-            _, q0 = self.truth(now - h)
-            _, q1 = self.truth(now + h)
-            q0 = Q.unit(q0); q1 = Q.unit(q1)
-            qdot = (np.asarray(q1, float) - np.asarray(q0, float)) / (2 * h)
-            omega = 2.0 * Q.multiply(Q.conjugate(Q.unit(self.truth(now)[1])), qdot)[1:]
-            if self.R_mount is not None:           # gyro misura nel SUO frame: w_imu = R^T w_tag
-                omega = self.R_mount.T @ omega
-            measured = omega + self.bias + self.rng.normal(scale=self.noise, size=3)
-            # emula la libreria BMI270: gyro con X invertita (rev2_gyro_rad la ri-inverte)
-            raw = np.degrees(measured) * np.array([-1.0, 1.0, 1.0])
-            values = (0, 0.0, 0.0, 9.80665, *raw, 0.0, 0.0, 0.0)
+            values = self.values_at(now)
             self.callback(rev2_gyro_rad(values), now, values)
-            time.sleep(self.period)
+            self._stop.wait(self.period)

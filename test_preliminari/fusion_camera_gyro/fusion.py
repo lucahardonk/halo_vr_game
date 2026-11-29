@@ -21,6 +21,7 @@ import time
 import numpy as np
 
 import quaternion as Q
+from translation import TranslationFusion
 
 NUM_BUTTONS = 7      # pulsanti bit-packed nel frame BLE (bit0..bit6, come bluetooth_test.ino)
 
@@ -33,11 +34,13 @@ class GyroCameraFusion:
     BIAS_MAX_RATE = np.radians(3.0)   # |gyro| sotto cui la scheda e' "ferma"
     GRAV_EMA = 0.02      # media mobile lenta dell'accelerometro = direzione della gravita'
 
-    def __init__(self, slerp_gain=0.15, clock=time.monotonic):
+    def __init__(self, slerp_gain=0.15, clock=time.monotonic, translation=True):
         self.slerp_gain = float(slerp_gain)
         self.clock = clock
         self.lock = threading.RLock()
         self.R_imu_tag = np.eye(3)
+        self.translation = TranslationFusion(enabled=translation)
+        self.t_pose = None  # tempo condiviso dell'orientamento e della posizione
 
         self.q = None             # orientamento fuso del tag (tag -> camera)
         self.q_gyro = None        # orientamento del tag dal SOLO gyro (verifica allineamento)
@@ -67,11 +70,19 @@ class GyroCameraFusion:
         """gyro_rad: velocita' angolare (rad/s) nel frame IMU. values: frame BLE grezzo."""
         now = self.clock() if now is None else now
         with self.lock:
+            if not np.isfinite(now) or (self.t_pose is not None and now < self.t_pose) or (self.t_gyro is not None and now <= self.t_gyro):
+                return  # duplicati / pacchetti in ritardo non spostano il tempo indietro
+            w_imu = np.asarray(gyro_rad, dtype=float)
+            if w_imu.shape != (3,) or not np.all(np.isfinite(w_imu)):
+                self._advance_orientation(now, np.zeros(3))
+                self.translation.sample(None, np.zeros(3), now, False)
+                return
+            acc = None
             if values is not None:
                 try:
                     self.btn = int(values[0]) & ((1 << NUM_BUTTONS) - 1)
                     acc = np.array(values[1:4], dtype=float)
-                    acc[0] = -acc[0]  # BMI270 library riporta acc_x con segno invertito su Nano 33 BLE Rev2
+                    acc[0] = -acc[0]  # segno già in uso, mantenuto senza modifiche
                     if acc.size == 3 and np.all(np.isfinite(acc)):
                         if self.acc_grav is None:
                             self.acc_grav = acc.copy()
@@ -99,16 +110,23 @@ class GyroCameraFusion:
             w_tag = self.R_imu_tag @ w_imu          # <-- roto-traslazione tag/IMU (solo la R)
             self.w_tag = w_tag.copy()
 
-            if self.t_gyro is None:
-                self.t_gyro = now
-                return
-            dt = now - self.t_gyro
+            fresh = self.t_gyro is not None and now - self.t_gyro <= self.STALE
+            self._advance_orientation(now, w_tag if fresh else np.zeros(3))
             self.t_gyro = now
-            if dt <= 0 or dt > self.STALE:
-                return
+            force_cam = None
+            if self.q is not None and acc is not None and acc.shape == (3,):
+                # Acc già in m/s²: firmware bluetooth_test.ino moltiplica per G_TO_MS2.
+                force_cam = Q.matrix(self.q) @ self.R_imu_tag @ acc
+            self.translation.sample(force_cam, w_tag, now, self.bias_ready)
+            self.p_cam = self.translation.p
+
+    def _advance_orientation(self, now, w_tag):
+        dt = 0.0 if self.t_pose is None else now - self.t_pose
+        self.t_pose = now
+        if 0 < dt <= self.STALE:
             dq = Q.quat_from_rotvec(w_tag * dt)
             if self.q is not None:
-                self.q = Q.unit(Q.multiply(self.q, dq))          # rate nel corpo: moltiplica a destra
+                self.q = Q.unit(Q.multiply(self.q, dq))
             if self.q_gyro is not None:
                 self.q_gyro = Q.unit(Q.multiply(self.q_gyro, dq))
 
@@ -117,8 +135,19 @@ class GyroCameraFusion:
         """q_cam: orientamento assoluto del tag (tag -> camera). p_cam: posizione (m)."""
         now = self.clock() if now is None else now
         with self.lock:
+            q_cam = np.asarray(q_cam, dtype=float)
+            p_cam = np.asarray(p_cam, dtype=float)
+            if (not np.isfinite(now) or q_cam.shape != (4,) or p_cam.shape != (3,)
+                    or not np.all(np.isfinite(q_cam)) or not np.all(np.isfinite(p_cam))
+                    or np.linalg.norm(q_cam) < 1e-6 or not 0.05 < p_cam[2] < 10
+                    or (self.t_cam is not None and now <= self.t_cam)
+                    or (self.t_pose is not None and now < self.t_pose)):
+                return False
             q_cam = Q.unit(q_cam)
-            self.p_cam = np.asarray(p_cam, dtype=float)
+            fresh = self.t_gyro is not None and now - self.t_gyro <= self.translation.IMU_TIMEOUT
+            self._advance_orientation(now, self.w_tag if fresh else np.zeros(3))
+            self.translation.observe(p_cam, now)
+            self.p_cam = self.translation.p
             self.t_cam = now
             self.cam_count += 1
             self._cam_stamps.append(now)
@@ -131,9 +160,21 @@ class GyroCameraFusion:
                 self.q_gyro = q_cam.copy()
 
     # ---------------------------------------------------------------- allineamento
-    def set_r_imu_tag(self, R):
+    def set_r_imu_tag(self, R, offset=None):
         with self.lock:
-            self.R_imu_tag = np.asarray(R, dtype=float)
+            R = np.asarray(R, dtype=float)
+            changed = not np.allclose(R, self.R_imu_tag)
+            offset_changed = offset is not None and self.translation.offset_ok != (np.linalg.norm(offset) < 1e-6)
+            if changed or offset_changed:
+                self.translation.reset_reference(offset)
+            self.R_imu_tag = R.copy()
+
+    def linear_acceleration_tag(self, R_tag, now=None):
+        """Accelerazione lineare in assi tag della posa VISUALIZZATA, oppure None se obsoleta."""
+        now = self.clock() if now is None else now
+        with self.lock:
+            a = self.translation.linear_camera(now)
+            return None if a is None else np.asarray(R_tag).T @ a
 
     def reseed_gyro(self):
         """Riallinea l'orientamento solo-gyro all'ultima posa (fusa) del tag."""
@@ -190,6 +231,8 @@ class GyroCameraFusion:
             return dict(
                 has_pose=has_pose, has_zero=has_zero,
                 bias_ready=self.bias_ready,
+                translation_status=self.translation.status(now),
+                velocity_camera=self.translation.v.tolist(),
                 rpy_rel=rpy_rel, position_rel=p_rel,
                 btn_str="".join("1" if self.btn & (1 << i) else "0" for i in range(NUM_BUTTONS)),
                 gyro_hz=self._rate(self._gyro_stamps, now),

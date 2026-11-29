@@ -62,9 +62,13 @@ def make_truth():
         sr, sp, sy = math.sin(r), math.sin(p), math.sin(y)
         return np.array([cr*cp*cy+sr*sp*sy, sr*cp*cy-cr*sp*sy, cr*sp*cy+sr*cp*sy, cr*cp*sy-sr*sp*cy])
 
+    epoch = time.monotonic()
+
     def truth(t):
-        q = Q.unit(_from_euler(0.35 * math.sin(0.9 * t), 0.25 * math.sin(0.6 * t + 0.5), 0.5 * math.sin(0.4 * t)))
-        p = np.array([0.03 * math.sin(0.5 * t), 0.02 * math.sin(0.7 * t), 0.6 + 0.05 * math.sin(0.3 * t)])
+        u = max(0.0, t - epoch - 3.0)  # sosta iniziale per bias e riferimento
+        t = u**3 / (1.0 + u*u)  # partenza con velocità e accelerazione nulle
+        q = Q.unit(_from_euler(0.35 * math.sin(0.9 * t), 0.25 * math.sin(0.6 * t), 0.5 * math.sin(0.4 * t)))
+        p = np.array([0.06 * math.sin(3.0 * t), 0.02 * math.sin(2.0 * t), 0.6 + 0.02 * math.sin(t)])
         return p, q
     return truth
 
@@ -154,6 +158,32 @@ def draw_gyro_vector(cv2_mod, frame, w_tag, R, t, K, D, scale=0.05):
                         cv2_mod.FONT_HERSHEY_SIMPLEX, 0.45, (255, 0, 255), 1, cv2_mod.LINE_AA)
 
 
+def draw_linear_acceleration(cv2, frame, a_tag, R, p, K, D):
+    """Vettore ciano firmato, 8 cm/(m/s²), massimo 18 cm. Non è una velocità."""
+    if a_tag is None:
+        return
+    a_tag = np.asarray(a_tag, dtype=float)
+    R, p = np.asarray(R, dtype=float), np.asarray(p, dtype=float)
+    if (a_tag.shape != (3,) or R.shape != (3, 3) or p.shape != (3,)
+            or not all(np.all(np.isfinite(x)) for x in (a_tag, R, p, K, D))):
+        return
+    magnitude = float(np.linalg.norm(a_tag))
+    if magnitude < 0.15:
+        return
+    tip = p + R @ (a_tag / magnitude * min(0.08 * magnitude, 0.18))
+    start, end = _project(cv2, p, K, D), _project(cv2, tip, K, D)
+    if start is None or end is None:
+        return
+    h, w = frame.shape[:2]
+    if not all(-50 <= x < w + 50 and -50 <= y < h + 50 for x, y in (start, end)):
+        return
+    color = (255, 255, 0)
+    cv2.arrowedLine(frame, start, end, (0, 0, 0), 6, cv2.LINE_AA, tipLength=0.25)
+    cv2.arrowedLine(frame, start, end, color, 3, cv2.LINE_AA, tipLength=0.25)
+    _txt(cv2, frame, f"a lin {magnitude:.2f} m/s^2",
+         (min(max(end[0] + 7, 0), max(0, w - 190)), min(max(end[1] - 8, 18), h - 5)), color, 0.5)
+
+
 def draw_text_block(cv2, frame, lines, y0=22, color=(255, 255, 255)):
     for i, text in enumerate(lines):
         _txt(cv2, frame, text, (10, y0 + i * 22), color, 0.55)
@@ -193,6 +223,7 @@ def status_lines(snap, scarto, g_tag, imu_live):
     else:
         r, p, y = snap["rpy_rel"]
         lines.append(f"orient. rel  R={r:+6.1f}  P={p:+6.1f}  Y={y:+6.1f}  gradi")
+    lines.append("traslazione: " + snap.get("translation_status", "solo camera"))
     return lines
 
 
@@ -207,6 +238,8 @@ def parse_args():
     p.add_argument("--slerp", type=float, default=0.15, help="guadagno correzione camera 0..1 (default 0.15)")
     p.add_argument("--transforms", default=None, help="file JSON con T_tag_imu (default: transforms.json accanto allo script)")
     # mouse (stessi flag di tag_mouse_control)
+    p.add_argument("--no-translation-fusion", action="store_true",
+                   help="A/B: posizione solo camera, senza previsione accelerometrica")
     p.add_argument("--no-mouse", action="store_true", help="non muovere il cursore")
     p.add_argument("--mouse", choices=["auto", "uinput", "pyautogui"], default="auto")
     p.add_argument("--monitor", default="0", help="monitor: indice xrandr, nome, o x,y,w,h (default 0)")
@@ -235,7 +268,7 @@ def build_sources(args, fusion):
         from camera_tag import SyntheticCamera
         from imu_ble import SyntheticImu
         truth = make_truth()
-        R_mount = None
+        R_mount = fusion.R_imu_tag.copy()
         if args.demo_mount is not None:
             rx, ry, rz = args.demo_mount
             R_mount = TF.axis_rotation(2, rz) @ TF.axis_rotation(1, ry) @ TF.axis_rotation(0, rx)
@@ -245,6 +278,53 @@ def build_sources(args, fusion):
     cam = CameraSource(args.tag_size, args.tag_id, args.index, rot180=args.rot180)
     imu = ImuBle(fusion.predict, args.address, on_status=lambda m: print(f"[IMU] {m}", flush=True))
     return cam, imu, f"Kinect: {cam.name} | IMU: {imu.name}"
+
+
+class CameraPump:
+    """Acquisizione bloccante fuori dal ciclo mouse; una sola immagine in coda.
+    La correzione viene applicata subito nel thread di acquisizione, non dopo il rendering.
+    """
+    def __init__(self, camera, fusion):
+        self.camera, self.fusion = camera, fusion
+        self.frames = queue.Queue(maxsize=1)
+        self.error = None
+        self.stop_event = threading.Event()
+        self.thread = threading.Thread(target=self._loop, name="camera-pose", daemon=True)
+
+    def start(self):
+        self.thread.start()
+
+    def _loop(self):
+        try:
+            while not self.stop_event.is_set():
+                result = self.camera.read()
+                _, pose, stamp, _, _ = result
+                if pose is not None:
+                    self.fusion.correct(pose["quaternion"], pose["position"], stamp)
+                try:
+                    self.frames.put_nowait(result)
+                except queue.Full:
+                    try:
+                        self.frames.get_nowait()
+                    except queue.Empty:
+                        pass
+                    self.frames.put_nowait(result)
+        except Exception as exc:
+            self.error = exc
+        finally:
+            self.camera.close()
+
+    def poll(self):
+        if self.error is not None:
+            raise RuntimeError(f"Acquisizione camera terminata: {self.error}") from self.error
+        try:
+            return self.frames.get_nowait()
+        except queue.Empty:
+            return None
+
+    def stop(self):
+        self.stop_event.set()
+        self.thread.join(timeout=2.0)
 
 
 # ----------------------------------------------------------------- main
@@ -257,8 +337,8 @@ def main():
     for ln in TF.describe(T):
         print(f"[transforms]   {ln}")
 
-    fusion = GyroCameraFusion(slerp_gain=args.slerp)
-    fusion.set_r_imu_tag(T[:3, :3])
+    fusion = GyroCameraFusion(slerp_gain=args.slerp, translation=not args.no_translation_fusion)
+    fusion.set_r_imu_tag(T[:3, :3], T[:3, 3])
 
     try:
         cam, imu, info = build_sources(args, fusion)
@@ -315,7 +395,7 @@ def main():
     def apply_T(newT, why):
         nonlocal T, dirty
         T = newT
-        fusion.set_r_imu_tag(T[:3, :3])
+        fusion.set_r_imu_tag(T[:3, :3], T[:3, 3])
         fusion.reseed_gyro()
         dirty = True
         print(f"[transforms] {why}:\n{TF.fmt_matrix(T)}")
@@ -327,7 +407,7 @@ def main():
         if not dirty:                           # rileggi il file: edit a mano applicati senza riavviare
             try:
                 T = TF.load(tf_path)
-                fusion.set_r_imu_tag(T[:3, :3])
+                fusion.set_r_imu_tag(T[:3, :3], T[:3, 3])
             except (OSError, ValueError) as exc:
                 print(f"[transforms] file non valido, tengo la matrice corrente: {exc}")
         fusion.reseed_gyro()
@@ -346,16 +426,22 @@ def main():
     last_print = 0.0
     start = time.monotonic()
     zeroed = active = False
+    pump = CameraPump(cam, fusion)
+    raw_frame = None
+    pump.start()
     try:
         while True:
             now = time.monotonic()
             if args.duration and now - start > args.duration:
                 break
-            frame, pose, t_cam, _corners, _ids = cam.read()
-            if pose is not None:
-                fusion.correct(np.array(pose["quaternion"]), np.array(pose["position"]), t_cam)
-                last_pose, last_seen = pose, t_cam
-
+            result = pump.poll()
+            pose = None
+            if result is not None:
+                raw_frame, pose, t_cam, _corners, _ids = result
+                if pose is not None:
+                    last_pose, last_seen = pose, t_cam
+            frame = None if raw_frame is None else raw_frame.copy()
+            now = time.monotonic()
             if args.auto_zero and not zeroed and now - start > args.auto_zero and do_zero():
                 zeroed = active = True
 
@@ -414,10 +500,12 @@ def main():
                     r, p, y = snap["rpy_rel"]
                     sc = "" if scarto is None else f"  scarto gyro {scarto:4.1f}deg"
                     print(f"[out {snap['gyro_hz']:3.0f}Hz gyro / {snap['cam_hz']:2.0f}Hz cam] "
-                          f"RPY=[{r:+6.1f} {p:+6.1f} {y:+6.1f}]deg{sc}  BTN={snap['btn_str']}", flush=True)
+                          f"RPY=[{r:+6.1f} {p:+6.1f} {y:+6.1f}]deg{sc}  BTN={snap['btn_str']} | "
+                          f"traslazione: {snap['translation_status']}", flush=True)
                 elif snap["has_pose"]:
                     print(f"[attesa zero] gyro {snap['gyro_hz']:.0f} Hz, camera {snap['cam_hz']:.0f} Hz, "
-                          f"{'bias ok' if snap['bias_ready'] else 'stima bias...'}  BTN={snap['btn_str']}", flush=True)
+                          f"{'bias ok' if snap['bias_ready'] else 'stima bias...'}  BTN={snap['btn_str']} | "
+                          f"traslazione: {snap['translation_status']}", flush=True)
 
             if preview:
                 if frame is None:
@@ -427,16 +515,23 @@ def main():
                                   show_pose["position"], cam_mtx, dist, g_tag)
                     draw_gyro_vector(cv2, frame, fusion.w_tag, np.asarray(show_pose["R"], dtype=np.float64),
                                      show_pose["position"], cam_mtx, dist)
+                    R_show = np.asarray(show_pose["R"], dtype=np.float64)
+                    draw_linear_acceleration(cv2, frame, fusion.linear_acceleration_tag(R_show),
+                                             R_show, show_pose["position"], cam_mtx, dist)
                 draw_text_block(cv2, frame, status_lines(snap, scarto, g_tag, imu_live))
                 draw_matrix_panel(cv2, frame, T, dirty)
                 cv2.imshow(WINDOW, frame)
                 if cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
                     break
+            time.sleep(1.0 / 144.0)  # cadenza mouse indipendente dai 30 Hz della camera
+    except RuntimeError as exc:
+        print(f"ERRORE: {exc}", file=sys.stderr)
+        return 1
     except KeyboardInterrupt:
         print("\nCtrl+C: uscita.")
     finally:
         imu.stop()
-        cam.close()
+        pump.stop()  # il thread camera chiude il device dopo l'ultima lettura
         if mouse is not None:
             mouse.close()
         if listener is not None:
