@@ -124,6 +124,36 @@ def draw_tag_axes(cv2, frame, R_tag, p_tag, cam_mtx, dist, g_tag=None, px_len=11
     cv2.circle(frame, o_px, 3, (255, 255, 255), -1, cv2.LINE_AA)
 
 
+def draw_gyro_vector(cv2_mod, frame, w_tag, R, t, K, D, scale=0.05):
+    """Freccia magenta = velocità angolare ω nel frame tag (right-hand rule).
+    Ruotando attorno a +X → freccia in +X, ecc.
+    scale: metri per rad/s (default: 1 rad/s = 50mm; cappato a 200mm)."""
+    norm = float(np.linalg.norm(w_tag))
+    if norm < 0.03:        # sotto 1.7 deg/s non disegnare (rumore)
+        return
+    cap = 0.20             # max 200 mm
+    length_m = min(norm * scale, cap)
+    direction = w_tag / norm
+    tip = direction * length_m   # punto nel frame tag
+    pts3d = np.array([[0.0, 0.0, 0.0], tip], dtype=np.float32).reshape(-1, 1, 3)
+    rvec = cv2_mod.Rodrigues(np.asarray(R, dtype=np.float64))[0]
+    tvec = np.asarray(t, dtype=np.float64).reshape(3, 1)
+    pts2d, _ = cv2_mod.projectPoints(pts3d, rvec, tvec, K, D)
+    if not np.all(np.isfinite(pts2d)):
+        return
+    p0 = tuple(int(v) for v in pts2d[0].ravel())
+    p1 = tuple(int(v) for v in pts2d[1].ravel())
+    h, ww = frame.shape[:2]
+    # disegna solo se entrambi i punti sono nell'immagine (con margine 50px)
+    if all(-50 <= p[0] < ww + 50 and -50 <= p[1] < h + 50 for p in [p0, p1]):
+        cv2_mod.arrowedLine(frame, p0, p1, (255, 0, 255), 3, tipLength=0.25)
+        deg_s = np.degrees(norm)
+        label = f"w {deg_s:.0f}d/s"
+        cv2_mod.putText(frame, label,
+                        (min(max(p1[0] + 6, 0), ww - 80), min(max(p1[1], 12), h - 4)),
+                        cv2_mod.FONT_HERSHEY_SIMPLEX, 0.45, (255, 0, 255), 1, cv2_mod.LINE_AA)
+
+
 def draw_text_block(cv2, frame, lines, y0=22, color=(255, 255, 255)):
     for i, text in enumerate(lines):
         _txt(cv2, frame, text, (10, y0 + i * 22), color, 0.55)
@@ -395,6 +425,8 @@ def main():
                 if show_pose is not None:
                     draw_tag_axes(cv2, frame, np.asarray(show_pose["R"], dtype=np.float64),
                                   show_pose["position"], cam_mtx, dist, g_tag)
+                    draw_gyro_vector(cv2, frame, fusion.w_tag, np.asarray(show_pose["R"], dtype=np.float64),
+                                     show_pose["position"], cam_mtx, dist)
                 draw_text_block(cv2, frame, status_lines(snap, scarto, g_tag, imu_live))
                 draw_matrix_panel(cv2, frame, T, dirty)
                 cv2.imshow(WINDOW, frame)

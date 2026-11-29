@@ -55,6 +55,7 @@ class GyroCameraFusion:
         self.bias = np.zeros(3)   # bias gyro (frame IMU)
         self._bias_acc = []
         self.bias_ready = False
+        self.w_tag = np.zeros(3)  # ultima velocita' angolare nel frame tag (rad/s), per l'overlay
 
         self.gyro_count = 0
         self.cam_count = 0
@@ -96,6 +97,7 @@ class GyroCameraFusion:
                     self._bias_acc.clear()
             w_imu = w_imu - self.bias
             w_tag = self.R_imu_tag @ w_imu          # <-- roto-traslazione tag/IMU (solo la R)
+            self.w_tag = w_tag.copy()
 
             if self.t_gyro is None:
                 self.t_gyro = now
