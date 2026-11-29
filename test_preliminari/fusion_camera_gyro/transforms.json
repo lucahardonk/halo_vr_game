@@ -1,8 +1,8 @@
 {
   "_nota": "Matrice omogenea 4x4 dal centro del TAG al centro dell'IMU. Blocco 3x3 = rotazione (assi IMU -> assi tag), ultima colonna = traslazione in METRI, ultima riga = 0 0 0 1. Riletta a ogni INVIO; sovrascritta dal tasto 's'.",
   "T_tag_imu": [
-    [1.000000, 0.000000, 0.000000, 0.000000],
     [0.000000, 1.000000, 0.000000, 0.000000],
+    [-1.000000, 0.000000, 0.000000, 0.000000],
     [0.000000, 0.000000, 1.000000, 0.000000],
     [0.000000, 0.000000, 0.000000, 1.000000]
   ]
