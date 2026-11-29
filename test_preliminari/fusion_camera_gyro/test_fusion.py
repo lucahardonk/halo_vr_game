@@ -99,9 +99,9 @@ def test_transforms_file():
 
 
 def test_rev2_x_sign_fix():
-    """Acc: X invertita. Gyro: solo Y invertita (verificato a mano con l'overlay omega)."""
+    """Acc: X invertita. Gyro: solo X invertita (verificato a mano con l'overlay omega)."""
     vals = (0, 1.0, 2.0, 3.0, 10.0, 20.0, 30.0, 0, 0, 0)
-    _assert(np.allclose(imu_ble.rev2_gyro_rad(vals), np.radians([10, -20, 30])), "gyro solo Y negata")
+    _assert(np.allclose(imu_ble.rev2_gyro_rad(vals), np.radians([-10, 20, 30])), "gyro solo X negata")
     f = GyroCameraFusion(clock=lambda: 0.0)
     f.predict([0, 0, 0], now=0.0, values=vals)
     _assert(np.allclose(f.acc_grav, [-1, 2, 3]), f"acc X negata: {f.acc_grav}")
